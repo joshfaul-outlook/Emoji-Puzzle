@@ -388,7 +388,7 @@ test("keeps answers and credentials out of public payloads and includes the iden
   assert.match(editor, /Saved and live/);
   assert.match(editor, /window\.location\.replace\(puzzleListReturnUrl\(returnTo, data\.number\)\)/);
   assert.match(editor, />Delete</);
-  assert.match(editor, /disabled=\{puzzle\.readOnly\}/);
+  assert.match(editor, /disabled=\{puzzle\.readOnly \|\| busy\}/);
   assert.match(editor, /already run\. Its content and position are locked/);
   assert.doesNotMatch(editor, /Save draft|>Publish<|>Archive<|Restore draft/);
   assert.match(emojiSearch, /Use suggested/);

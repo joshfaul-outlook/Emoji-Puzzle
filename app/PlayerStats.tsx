@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { playerHeaders, type BrowserIdentity, type PlayerIdentity } from "../lib/player-identity";
 import type { PlayerGlance, PlayerStats as Stats, PlaySummary, RankingsPage } from "../lib/player-stats";
 
@@ -74,6 +74,7 @@ function NamedPlayerStatsPanel({ identity, onClose, initialView = "daily" }: { i
   const [boardLoading, setBoardLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const boardRequest = useRef(0);
+  const rankingsLoading = boardLoading || (!board && !boardError);
 
   useEffect(() => {
     const element = dialog.current; const previousFocus = document.activeElement as HTMLElement | null;
@@ -91,7 +92,7 @@ function NamedPlayerStatsPanel({ identity, onClose, initialView = "daily" }: { i
     return () => controller.abort();
   }, [identity, window, refresh]);
 
-  async function loadBoard(cursor?: string) {
+  const loadBoard = useCallback(async (cursor?: string) => {
     const request = ++boardRequest.current;
     setBoardLoading(true); setBoardError("");
     try {
@@ -100,7 +101,13 @@ function NamedPlayerStatsPanel({ identity, onClose, initialView = "daily" }: { i
     } catch (error) {
       if (request === boardRequest.current) { setBoardError(error instanceof Error ? error.message : "Rankings could not load."); setBoard(null); }
     } finally { if (request === boardRequest.current) setBoardLoading(false); }
-  }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "rankings") return;
+    const task = globalThis.setTimeout(() => void loadBoard(), 0);
+    return () => globalThis.clearTimeout(task);
+  }, [tab, refresh, loadBoard]);
 
   async function savePreference(publicStats: boolean) {
     const previous = stats;
@@ -124,7 +131,7 @@ function NamedPlayerStatsPanel({ identity, onClose, initialView = "daily" }: { i
     <div className="stats-heading"><div><p className="stats-eyebrow">{identity.displayName}</p><h2 id="stats-title">Stats & rankings</h2></div><button className="stats-close" type="button" onClick={onClose} aria-label="Close stats and return to puzzle">✕</button></div>
     <div className="stats-tabs" role="tablist" aria-label="Stats view">
       <button id="stats-tab-daily" type="button" role="tab" aria-controls="stats-panel-daily" aria-selected={tab === "daily"} onClick={() => setTab("daily")}>Daily</button>
-      <button id="stats-tab-rankings" type="button" role="tab" aria-controls="stats-panel-rankings" aria-selected={tab === "rankings"} onClick={() => { setTab("rankings"); void loadBoard(); }}>Rankings</button>
+      <button id="stats-tab-rankings" type="button" role="tab" aria-controls="stats-panel-rankings" aria-selected={tab === "rankings"} onClick={() => setTab("rankings")}>Rankings</button>
       <button id="stats-tab-practice" type="button" role="tab" aria-controls="stats-panel-practice" aria-selected={tab === "practice"} onClick={() => setTab("practice")}>Practice</button>
     </div>
     {(tab === "daily" || tab === "practice") ? <div id={`stats-panel-${tab}`} role="tabpanel" aria-labelledby={`stats-tab-${tab}`} aria-busy={loading}>
@@ -144,17 +151,17 @@ function NamedPlayerStatsPanel({ identity, onClose, initialView = "daily" }: { i
         {(tab === "daily" ? stats.daily.coverageStart : stats.practice.coverageStart) && <p className="stats-note">Recorded history begins {dateLabel((tab === "daily" ? stats.daily.coverageStart : stats.practice.coverageStart)!)}. Updated {timestamp(stats.asOf)}.</p>}
       </>}
       {preferenceError && <p role="alert">{preferenceError}</p>}
-    </div> : <div id="stats-panel-rankings" role="tabpanel" aria-labelledby="stats-tab-rankings" aria-busy={boardLoading}>
+    </div> : <div id="stats-panel-rankings" role="tabpanel" aria-labelledby="stats-tab-rankings" aria-busy={rankingsLoading}>
       <p>Most Daily solves in the last 30 days, then most solves without hints. Equal totals share a rank. Replays and Practice never count.</p>
       {stats && <p className="own-rank">{!stats.publicStats ? "Your Daily stats are private. You can change this in Daily." : stats.ownRank ? `Your rank: #${stats.ownRank.rank} · ${stats.ownRank.solves} Daily solves` : stats.rankingsStatus === "ready" ? "Solve a Daily puzzle to join the rankings." : "Your rank is temporarily unavailable."}</p>}
       {boardError && <p role="alert">{boardError}</p>}
       {board && <>
-        <p className="stats-note">{dateLabel(board.from)} – {dateLabel(board.through)} UTC · Updated {timestamp(board.asOf)}. Refreshes about every five minutes while viewed.</p>
+        <p className="stats-note">{dateLabel(board.from)} – {dateLabel(board.through)} UTC · Updated {timestamp(board.asOf)}.</p>
         {board.rows.length ? <div className="rankings-table-wrap"><table className="rankings-table"><caption>Daily rankings · {board.total} players</caption><thead><tr><th scope="col">Rank</th><th scope="col">Player</th><th scope="col">Solves</th><th scope="col">Unaided</th><th scope="col">Streak</th></tr></thead><tbody>{board.rows.map((row) => <tr key={row.displayName}><td>{row.rank}</td><th scope="row">{row.displayName}</th><td>{row.solves}</td><td>{row.unaidedSolves}</td><td>{row.currentStreak}<span className="sr-only"> consecutive Daily solves</span></td></tr>)}</tbody></table></div> : <p>No ranked solves yet. Be the first to solve a Daily puzzle.</p>}
         {board.nextCursor && <button className="secondary-button" type="button" disabled={boardLoading} onClick={() => void loadBoard(board.nextCursor!)}>Show more players</button>}
       </>}
-      {boardLoading && <p role="status">Loading Daily rankings…</p>}
-      <button className="secondary-button" type="button" disabled={boardLoading} onClick={() => { void loadBoard(); setRefresh((value) => value + 1); }}>Refresh rankings</button>
+      {rankingsLoading && <p role="status">Loading Daily rankings…</p>}
+      <button className="secondary-button" type="button" disabled={rankingsLoading} onClick={() => setRefresh((value) => value + 1)}>Refresh rankings</button>
     </div>}
   </dialog>;
 }
