@@ -54,7 +54,7 @@ test("normalizes emoji sequences without splitting compound emoji", () => {
 });
 
 test("returns to the saved puzzle anchor without losing list filters", () => {
-  assert.equal(puzzleListReturnUrl("/admin/?pool=daily#old", 42), "/admin/?pool=daily#puzzle-42");
+  assert.equal(puzzleListReturnUrl("/admin/?status=draft#old", 42), "/admin/?status=draft#puzzle-42");
 });
 
 test("persists only valid versioned player identities and builds credential headers", () => {
@@ -182,7 +182,8 @@ test("keeps puzzle answers and emoji visible in the narrow admin list", async ()
   assert.match(admin, /<option value="all">Include previous<\/option>/);
   assert.match(admin, /history === "all" \|\| !puzzle\.readOnly/);
   assert.match(admin, /id=\{`puzzle-\$\{puzzle\.number\}`\}/);
-  assert.doesNotMatch(admin, /Active \(live \+ drafts\)|<option[^>]*>Draft/);
+  assert.match(admin, /<option value="draft">Drafts<\/option>/);
+  assert.match(admin, /<option value="archived">Archived<\/option>/);
   assert.match(styles, /"number arrow"\s*"emoji emoji"\s*"main main"/);
   assert.match(styles, /\.puzzle-row-swipe \{[^}]*touch-action: pan-y;/);
   assert.match(styles, /\.puzzle-row-emoji \{[^}]*overflow: visible;[^}]*white-space: normal;/);

@@ -17,9 +17,9 @@ export function puzzleListReturnUrl(returnTo: string, puzzleNumber: number) {
 export function dismissAdminKeyboard() {
   if (typeof document === "undefined") return;
   const active = document.activeElement;
-  if (active instanceof HTMLElement && active.matches("input, textarea, select, [contenteditable='true']")) active.blur();
+  if (active instanceof HTMLElement && active.matches("input, textarea, [contenteditable='true']")) active.blur();
 }
 
 export function dismissKeyboardForAdminAction(target: EventTarget | null) {
-  if (target instanceof Element && target.closest("button, a, select, [role='button']")) dismissAdminKeyboard();
+  if (target instanceof Element && target.closest("button, a, [role='button']")) dismissAdminKeyboard();
 }

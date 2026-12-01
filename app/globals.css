@@ -159,7 +159,7 @@ input, textarea, select { font-size: 16px; }
 .admin-toolbar p { margin: 3px 0; color: var(--muted); }
 .admin-toolbar-actions { display: flex; gap: 10px; }
 .admin-eyebrow { margin: 0; color: var(--brand-slate) !important; font-size: 11px; font-weight: 900; letter-spacing: .12em; text-transform: uppercase; }
-.admin-filters { display: grid; grid-template-columns: minmax(220px, 1fr) 170px 170px; gap: 12px; border: 1px solid var(--line); border-radius: 18px; padding: 14px; background: rgba(255,253,248,.84); }
+.admin-filters { display: grid; grid-template-columns: minmax(180px, 1fr) repeat(3, minmax(0, 160px)); gap: 12px; border: 1px solid var(--line); border-radius: 18px; padding: 14px; background: rgba(255,253,248,.84); }
 .admin-filters.compact { grid-template-columns: repeat(2, minmax(150px, 220px)); }
 .admin-filters label, .puzzle-editor label, .emoji-search-label { display: grid; gap: 7px; color: #4f5867; font-size: 12px; font-weight: 800; }
 .admin-filters input, .admin-filters select, .puzzle-editor input, .puzzle-editor select, .puzzle-editor textarea, .emoji-search-label input, .admin-login-card input { width: 100%; min-height: 48px; border: 1px solid #cbc5b9; border-radius: 11px; padding: 10px 12px; color: var(--ink); background: white; }

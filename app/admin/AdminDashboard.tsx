@@ -4,16 +4,23 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { AdminPuzzle } from "../../lib/admin-types";
+import type { AdminPuzzle, PuzzleStatus } from "../../lib/admin-types";
 import { dismissAdminKeyboard, dismissKeyboardForAdminAction } from "../../lib/admin-ui";
 import { AdminHeader } from "./AdminHeader";
 import { AdminLogin } from "./AdminLogin";
+
+type StatusFilter = PuzzleStatus | "all";
+
+function canReorderPuzzle(puzzle: AdminPuzzle) {
+  return puzzle.status === "published" && !puzzle.readOnly;
+}
 
 export function AdminDashboard() {
   const [puzzles, setPuzzles] = useState<AdminPuzzle[]>([]);
   const [auth, setAuth] = useState<"loading" | "signed-in" | "signed-out">("loading");
   const [query, setQuery] = useState("");
   const [pool, setPool] = useState("all");
+  const [status, setStatus] = useState<StatusFilter>("published");
   const [history, setHistory] = useState("current");
   const [error, setError] = useState("");
   const [moving, setMoving] = useState<string | null>(null);
@@ -32,13 +39,31 @@ export function AdminDashboard() {
     setAuth("signed-in");
   }, []);
 
-  useEffect(() => { const task = window.setTimeout(() => void load(), 0); return () => window.clearTimeout(task); }, [load]);
+  useEffect(() => {
+    const task = window.setTimeout(() => {
+      const value = new URLSearchParams(window.location.search).get("status");
+      if (value === "draft" || value === "archived" || value === "all") setStatus(value);
+      void load();
+    }, 0);
+    return () => window.clearTimeout(task);
+  }, [load]);
+
+  function changeStatus(value: StatusFilter) {
+    setStatus(value);
+    const url = new URL(window.location.href);
+    if (value === "published") url.searchParams.delete("status");
+    else url.searchParams.set("status", value);
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   const visible = useMemo(() => puzzles.filter((puzzle) => {
     const text = `${puzzle.number} ${puzzle.answer} ${puzzle.emoji} ${puzzle.category}`.toLocaleLowerCase();
+    // The default view also includes issued Daily puzzles when history is enabled.
+    const matchesStatus = status === "all" || puzzle.status === status || (status === "published" && puzzle.readOnly);
     return (!query || text.includes(query.toLocaleLowerCase())) &&
       (pool === "all" || puzzle.pool === pool) &&
-      (puzzle.status === "published" || Boolean(puzzle.readOnly)) &&
+      matchesStatus &&
       (history === "all" || !puzzle.readOnly);
   }).sort((a, b) => {
     const poolOrder = a.pool.localeCompare(b.pool); if (poolOrder) return poolOrder;
@@ -47,7 +72,7 @@ export function AdminDashboard() {
       if (scheduleOrder) return scheduleOrder;
     }
     return a.position - b.position || a.number - b.number;
-  }), [history, pool, puzzles, query]);
+  }), [history, pool, puzzles, query, status]);
   useEffect(() => {
     if (auth !== "signed-in" || !window.location.hash) return;
     const task = window.setTimeout(() => {
@@ -62,7 +87,7 @@ export function AdminDashboard() {
     dismissAdminKeyboard();
     if (!canReorder || id === targetId || moving) return;
     const source = puzzles.find((item) => item.id === id); const target = puzzles.find((item) => item.id === targetId);
-    if (!source || !target || source.readOnly || target.readOnly || source.pool !== target.pool) return;
+    if (!source || !target || !canReorderPuzzle(source) || !canReorderPuzzle(target) || source.pool !== target.pool) return;
     const siblings = puzzles.filter((item) => item.pool === source.pool).sort((a, b) => a.position - b.position || a.number - b.number);
     const from = siblings.findIndex((item) => item.id === id); const to = siblings.findIndex((item) => item.id === targetId);
     const targetPosition = source.position < target.position ? target.position - 1 : target.position;
@@ -115,15 +140,16 @@ export function AdminDashboard() {
       <section className="admin-filters" aria-label="Puzzle filters">
         <label><span>Search</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Answer, emoji, category…" /></label>
         <label><span>Pool</span><select value={pool} onChange={(event) => setPool(event.target.value)}><option value="all">All pools</option><option value="daily">Daily</option><option value="practice">Practice</option></select></label>
+        <label><span id="status-filter-label">Status</span><select aria-labelledby="status-filter-label" value={status} onChange={(event) => changeStatus(event.target.value as StatusFilter)}><option value="published">Published</option><option value="draft">Drafts</option><option value="archived">Archived</option><option value="all">All statuses</option></select></label>
         <label><span>Daily puzzles</span><select value={history} onChange={(event) => setHistory(event.target.value)}><option value="current">Today + upcoming</option><option value="all">Include previous</option></select></label>
       </section>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <p className="reorder-help" role="status">Drag a handle to reorder live. On touch screens, swipe a card right to delete it.</p>
+      <p className="reorder-help" role="status">{(status === "published" || status === "all") && "Drag a handle to reorder live. "}On touch screens, swipe a card right to delete it.</p>
       <p className="results-count" aria-live="polite">Showing {visible.length} puzzles</p>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={visible.map((puzzle) => puzzle.id)} strategy={verticalListSortingStrategy}>
           <section className="puzzle-list" aria-label="Puzzle catalog">
-            {visible.map((puzzle) => <SortablePuzzleRow key={puzzle.id} puzzle={puzzle} disabled={!canReorder || Boolean(puzzle.readOnly)} deleting={deleting === puzzle.id} onDelete={deletePuzzle} returnTo={`${window.location.pathname}${window.location.search}`} />)}
+            {visible.map((puzzle) => <SortablePuzzleRow key={puzzle.id} puzzle={puzzle} disabled={!canReorder || !canReorderPuzzle(puzzle)} deleting={deleting === puzzle.id} onDelete={deletePuzzle} returnTo={`${window.location.pathname}${window.location.search}`} />)}
           </section>
         </SortableContext>
       </DndContext>
@@ -181,7 +207,7 @@ function SortablePuzzleRow({ puzzle, disabled, deleting, onDelete, returnTo }: {
     <div className="puzzle-row" style={{ transform: `translateX(${swipe}px)` }}>
       <button className="drag-handle" type="button" aria-label={`Drag ${puzzle.answer} to reorder`} disabled={disabled} {...attributes} {...listeners}>⠿</button>
       <a className="puzzle-row-link" href={`/admin/puzzle/?id=${encodeURIComponent(puzzle.id)}&returnTo=${encodeURIComponent(returnTo)}`} onClick={linkClick}>
-        <span className="puzzle-number"><strong>{puzzle.pool === "daily" ? "Daily" : "Practice"} {puzzle.position}</strong><small>Catalog #{puzzle.number}</small>{puzzle.readOnly && <em className="history-badge">Previous · {puzzle.dailyDate}</em>}</span><span className="puzzle-row-emoji" aria-hidden="true">{puzzle.emoji}</span>
+        <span className="puzzle-number"><strong>{puzzle.pool === "daily" ? "Daily" : "Practice"} {puzzle.status === "published" ? puzzle.position : puzzle.status === "draft" ? "· Draft" : "· Archived"}</strong><small>Catalog #{puzzle.number}</small>{puzzle.readOnly && <em className="history-badge">Previous · {puzzle.dailyDate}</em>}</span><span className="puzzle-row-emoji" aria-hidden="true">{puzzle.emoji}</span>
         <span className="puzzle-row-main"><strong>{puzzle.answer}</strong><small>{puzzle.category} · {puzzle.pool}</small></span>
         <span className="row-arrow" aria-hidden="true">›</span>
       </a>

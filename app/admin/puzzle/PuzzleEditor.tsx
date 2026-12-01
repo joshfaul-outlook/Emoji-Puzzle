@@ -58,7 +58,7 @@ export function PuzzleEditor() {
     dismissAdminKeyboard();
     if (puzzle.readOnly) return;
     const next = { ...puzzle, emoji: normalizeEmojiSequence(puzzle.emoji), status: "published" as const, acceptedAnswers: Array.from(new Set([puzzle.answer, ...puzzle.acceptedAnswers].map((value) => value.trim()).filter(Boolean))) };
-    if (id && !window.confirm("Save these changes to the live puzzle?")) return;
+    if (id && !window.confirm(puzzle.status === "draft" ? "Publish this draft with these changes?" : "Save these changes to the live puzzle?")) return;
     if (id && puzzle.pool === "daily" && loadedPosition > 0 && next.position !== loadedPosition && !window.confirm("Change this puzzle’s position in the Daily rotation?")) return;
     setBusy(true); setError(""); setNotice("");
     const response = await fetch(id ? `/api/manage/puzzles/${encodeURIComponent(id)}` : "/api/manage/puzzles", {
@@ -109,7 +109,7 @@ export function PuzzleEditor() {
     <main className="admin-shell editor-shell" onClickCapture={(event) => dismissKeyboardForAdminAction(event.target)}>
       <AdminHeader title={id ? `Puzzle #${puzzle.number}` : "New puzzle"} />
       <form className="puzzle-editor" onSubmit={(event) => void save(event)}>
-        <div className="editor-title"><div><a className="back-link" href={id ? puzzleListReturnUrl(returnTo, puzzle.number) : returnTo}>← All puzzles</a><p className="admin-eyebrow">{puzzle.readOnly ? `Daily ${puzzle.dailyDate} · read only` : id ? `${puzzle.pool} · live` : "New puzzle"}</p><h1>{puzzle.answer || "Untitled puzzle"}</h1></div><div className="live-preview"><span>{puzzle.emoji || "✨  ❓"}</span><small>Player preview</small></div></div>
+        <div className="editor-title"><div><a className="back-link" href={id ? puzzleListReturnUrl(returnTo, puzzle.number) : returnTo}>← All puzzles</a><p className="admin-eyebrow">{puzzle.readOnly ? `Daily ${puzzle.dailyDate} · read only` : id ? `${puzzle.pool} · ${puzzle.status === "published" ? "live" : puzzle.status}` : "New puzzle"}</p><h1>{puzzle.answer || "Untitled puzzle"}</h1></div><div className="live-preview"><span>{puzzle.emoji || "✨  ❓"}</span><small>Player preview</small></div></div>
         {puzzle.readOnly && <p className="readonly-notice">This Daily puzzle has already run. Its content and position are locked.</p>}
         <fieldset className="editor-fields" disabled={puzzle.readOnly}>
         <section className="editor-card">
