@@ -6,12 +6,15 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from "@dnd-kit/utilities";
 import type { AdminPuzzle } from "../../lib/admin-types";
 import { dismissAdminKeyboard, dismissKeyboardForAdminAction } from "../../lib/admin-ui";
+import { adminFetch, adminIdentity } from "../../lib/admin-auth";
 import { AdminHeader } from "./AdminHeader";
 import { AdminLogin } from "./AdminLogin";
 
 export function AdminDashboard() {
   const [puzzles, setPuzzles] = useState<AdminPuzzle[]>([]);
   const [auth, setAuth] = useState<"loading" | "signed-in" | "signed-out">("loading");
+  const [identityName, setIdentityName] = useState("");
+  const [authReason, setAuthReason] = useState("");
   const [query, setQuery] = useState("");
   const [pool, setPool] = useState("all");
   const [history, setHistory] = useState("current");
@@ -22,12 +25,19 @@ export function AdminDashboard() {
 
   const load = useCallback(async () => {
     setError("");
-    const session = await fetch("/api/manage/session", { cache: "no-store" });
-    if (!session.ok || !(await session.json() as { authenticated?: boolean }).authenticated) { setAuth("signed-out"); return; }
-    const response = await fetch("/api/manage/puzzles", { cache: "no-store" });
-    if (response.status === 401) { setAuth("signed-out"); return; }
+    let session;
+    try { session = await adminIdentity(); }
+    catch (failure) { setAuthReason(failure instanceof Error ? failure.message : "Sign-in is unavailable."); setAuth("signed-out"); return; }
+    if (!session.identity) { setAuthReason(session.status === 403 ? "This Microsoft account does not have admin access." : session.status === 503 ? "Administration is not configured yet." : ""); setAuth("signed-out"); return; }
+    setIdentityName(session.identity.identity.name ?? session.identity.identity.id);
+    let response: Response;
+    try { response = await adminFetch("/api/manage/puzzles", { cache: "no-store" }); }
+    catch { setError("Puzzles could not be loaded. Please try again."); setAuth("signed-in"); return; }
+    if (response.status === 401 || response.status === 403) { setAuth("signed-out"); return; }
     if (!response.ok) { setError("Puzzles could not be loaded."); setAuth("signed-in"); return; }
-    const data = await response.json() as { puzzles: AdminPuzzle[] };
+    let data: { puzzles: AdminPuzzle[] };
+    try { data = await response.json() as { puzzles: AdminPuzzle[] }; }
+    catch { setError("Puzzles could not be loaded. Please try again."); setAuth("signed-in"); return; }
     setPuzzles(data.puzzles);
     setAuth("signed-in");
   }, []);
@@ -71,7 +81,7 @@ export function AdminDashboard() {
     const nextPuzzles = puzzles.map((item) => { const index = next.findIndex((entry) => entry.id === item.id); return index >= 0 ? { ...item, position: index + 1 } : item; });
     setPuzzles(nextPuzzles); setMoving(id); setError("");
     try {
-      const response = await fetch(`/api/manage/puzzles/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "content-type": "application/json", "if-match": source.etag }, body: JSON.stringify({ position: requestedPosition }) });
+      const response = await adminFetch(`/api/manage/puzzles/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "content-type": "application/json", "if-match": source.etag }, body: JSON.stringify({ position: requestedPosition }) });
       if (!response.ok) throw new Error(response.status === 409 ? "Someone else changed this puzzle. Reload before moving it." : "The move could not be saved.");
       await load();
     } catch (moveError) { setPuzzles(puzzles); setError(moveError instanceof Error ? moveError.message : "The move could not be saved."); }
@@ -95,7 +105,7 @@ export function AdminDashboard() {
     if (deleting || puzzle.readOnly || !window.confirm(`Delete “${puzzle.answer}”? This cannot be undone.`)) return;
     setDeleting(puzzle.id); setError("");
     try {
-      const response = await fetch(`/api/manage/puzzles/${encodeURIComponent(puzzle.id)}`, { method: "DELETE", headers: { "if-match": puzzle.etag } });
+      const response = await adminFetch(`/api/manage/puzzles/${encodeURIComponent(puzzle.id)}`, { method: "DELETE", headers: { "if-match": puzzle.etag } });
       if (!response.ok) throw new Error(response.status === 409 ? "Someone else changed this puzzle. Reload before deleting it." : "The puzzle could not be deleted.");
       await load();
     } catch (deleteError) { setError(deleteError instanceof Error ? deleteError.message : "The puzzle could not be deleted."); }
@@ -103,11 +113,11 @@ export function AdminDashboard() {
   }
 
   if (auth === "loading") return <main className="utility-page" aria-busy="true"><h1>Opening admin…</h1></main>;
-  if (auth === "signed-out") return <AdminLogin onSuccess={() => void load()} />;
+  if (auth === "signed-out") return <AdminLogin reason={authReason} onSuccess={() => void load()} />;
 
   return (
     <main className="admin-shell" onClickCapture={(event) => dismissKeyboardForAdminAction(event.target)}>
-      <AdminHeader title="Puzzles" />
+      <AdminHeader title="Puzzles" identity={identityName} />
       <section className="admin-toolbar">
         <div><p className="admin-eyebrow">Puzzle catalog</p><h1>Shape the next “aha.”</h1><p>{puzzles.length} puzzles in Azure Table Storage</p></div>
         <div className="admin-toolbar-actions"><a className="secondary-button" href="/admin/feedback/">Feedback</a><a className="primary-button admin-primary" href="/admin/puzzle/">New puzzle</a></div>
@@ -117,7 +127,7 @@ export function AdminDashboard() {
         <label><span>Pool</span><select value={pool} onChange={(event) => setPool(event.target.value)}><option value="all">All pools</option><option value="daily">Daily</option><option value="practice">Practice</option></select></label>
         <label><span>Daily puzzles</span><select value={history} onChange={(event) => setHistory(event.target.value)}><option value="current">Today + upcoming</option><option value="all">Include previous</option></select></label>
       </section>
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className="form-error" role="alert">{error} <button type="button" onClick={() => void load()}>Try again</button></p>}
       <p className="reorder-help" role="status">Drag a handle to reorder live. On touch screens, swipe a card right to delete it.</p>
       <p className="results-count" aria-live="polite">Showing {visible.length} puzzles</p>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>

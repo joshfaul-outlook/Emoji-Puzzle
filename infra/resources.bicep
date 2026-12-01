@@ -1,10 +1,16 @@
 param location string
 @minLength(3)
 param appName string
-@secure()
-param adminPassword string
-@secure()
-param adminSessionSecret string
+@description('Microsoft Entra directory tenant ID for the shared admin gate.')
+param adminTenantId string
+@description('Shared admin API application client ID.')
+param adminApiClientId string
+@description('Comma-separated authorized Emojizzle browser client IDs.')
+param adminBrowserClientIds string
+@description('Comma-separated authorized Emojizzle automation client IDs.')
+param adminAutomationClientIds string = ''
+@description('Comma-separated authorized Emojizzle smoke client IDs.')
+param adminSmokeClientIds string = ''
 @secure()
 param playerRecoveryHmacSecret string
 @secure()
@@ -111,8 +117,12 @@ resource appSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
   name: 'appsettings'
   properties: {
     TABLE_STORAGE_CONNECTION_STRING: storageConnectionString
-    ADMIN_PASSWORD: adminPassword
-    ADMIN_SESSION_SECRET: adminSessionSecret
+    ADMIN_TENANT_ID: adminTenantId
+    ADMIN_API_CLIENT_ID: adminApiClientId
+    ADMIN_BROWSER_CLIENT_IDS: adminBrowserClientIds
+    ADMIN_AUTOMATION_CLIENT_IDS: adminAutomationClientIds
+    ADMIN_SMOKE_CLIENT_IDS: adminSmokeClientIds
+    ADMIN_ALLOWED_ORIGINS: 'https://www.emojizzle.com'
     PLAYER_RECOVERY_HMAC_SECRET: playerRecoveryHmacSecret
     VERIFICATION_SENDER: 'acs'
     ACS_EMAIL_CONNECTION_STRING: communicationService.listKeys().primaryConnectionString

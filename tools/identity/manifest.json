@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "marker": "shared-project-admin-v1",
+  "apiName": "Shared Project Administration API",
+  "scope": { "id": "673fb394-7a58-4204-a281-91afafea47ec", "value": "Admin.Access" },
+  "roles": [
+    { "id": "238afd80-3862-4acb-834a-79121cf8e1c2", "value": "Emojizzle.Admin", "allowedMemberTypes": ["User"] },
+    { "id": "0ee94a3e-07c7-4717-9cb7-1fd854609f61", "value": "DeepAmbition.Admin", "allowedMemberTypes": ["User"] },
+    { "id": "9e695241-6a04-407f-9cef-437649d26a39", "value": "Drawsomeone.Admin", "allowedMemberTypes": ["User"] },
+    { "id": "a7866fdb-94ef-4313-be44-63250812d3df", "value": "Emojizzle.Automation", "allowedMemberTypes": ["Application"] },
+    { "id": "b88f137b-9bcc-4d19-9174-3809c0c3b5ef", "value": "DeepAmbition.Automation", "allowedMemberTypes": ["Application"] },
+    { "id": "65594e5a-8583-4798-a4fb-f9b426527e3a", "value": "Drawsomeone.Automation", "allowedMemberTypes": ["Application"] },
+    { "id": "588e8610-7955-4f82-9540-cdc8d0f308f1", "value": "Emojizzle.Smoke", "allowedMemberTypes": ["Application"] },
+    { "id": "8824fce3-cafb-428a-a85f-70ff8a8b998e", "value": "DeepAmbition.Smoke", "allowedMemberTypes": ["Application"] },
+    { "id": "9b43df1f-ce3f-4ca0-a1e6-1f861f3827c5", "value": "Drawsomeone.Smoke", "allowedMemberTypes": ["Application"] }
+  ],
+  "clients": [
+    { "project": "emojizzle", "name": "Shared Admin - Emojizzle Browser", "redirectUris": ["https://emojizzle.com/admin/auth/", "https://www.emojizzle.com/admin/auth/", "http://localhost:3000/admin/auth/", "https://emojizzle.com/admin/", "https://www.emojizzle.com/admin/", "http://localhost:3000/admin/"] },
+    { "project": "deepambition", "name": "Shared Admin - Deep Ambition Browser", "redirectUris": ["https://deepambition.online/editor/", "https://www.deepambition.online/editor/", "http://localhost:3000/editor/"] },
+    { "project": "drawsomeone", "name": "Shared Admin - Drawsomeone Browser", "redirectUris": ["https://drawsomeone.com/admin/", "https://www.drawsomeone.com/admin/", "http://localhost:3000/admin/"] }
+  ],
+  "smoke": { "name": "Shared Admin - Emojizzle Smoke", "federationName": "github-emojizzle-production", "issuer": "https://token.actions.githubusercontent.com", "subject": "repo:joshfaul-outlook/Emoji-Puzzle:environment:production", "audiences": ["api://AzureADTokenExchange"] }
+}

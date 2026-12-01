@@ -3,9 +3,9 @@
 import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { dismissAdminKeyboard, dismissKeyboardForAdminAction } from "../../lib/admin-ui";
+import { signInAdmin } from "../../lib/admin-auth";
 
-export function AdminLogin({ onSuccess }: { onSuccess: () => void }) {
-  const [password, setPassword] = useState("");
+export function AdminLogin({ onSuccess, reason = "" }: { onSuccess: () => void; reason?: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -14,18 +14,9 @@ export function AdminLogin({ onSuccess }: { onSuccess: () => void }) {
     dismissAdminKeyboard();
     setBusy(true);
     setError("");
-    const response = await fetch("/api/manage/session", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ password }),
-    });
-    setBusy(false);
-    if (!response.ok) {
-      setError(response.status === 503 ? "Administration is not configured yet." : "That password was not accepted.");
-      return;
-    }
-    setPassword("");
-    onSuccess();
+    try { await signInAdmin(); onSuccess(); }
+    catch (failure) { setError(failure instanceof Error && failure.message.startsWith("Microsoft sign-in") ? failure.message : "Sign-in was not completed. Please try again."); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -34,11 +25,9 @@ export function AdminLogin({ onSuccess }: { onSuccess: () => void }) {
         <Link className="brand" href="/">emojizzle</Link>
         <p className="admin-eyebrow">Puzzle administration</p>
         <h1>Welcome back</h1>
-        <p>Enter the private admin password to manage puzzles and feedback.</p>
-        <label className="field-label" htmlFor="admin-password">Password</label>
-        <input id="admin-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required autoFocus />
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="primary-button admin-primary" disabled={busy}>{busy ? "Checking…" : "Open admin"}</button>
+        <p>Sign in with your approved Microsoft account to manage puzzles and feedback.</p>
+        {(error || reason) && <p className="form-error" role="alert">{error || reason}</p>}
+        <button className="primary-button admin-primary" disabled={busy}>{busy ? "Opening Microsoft…" : "Sign in with Microsoft"}</button>
       </form>
     </main>
   );

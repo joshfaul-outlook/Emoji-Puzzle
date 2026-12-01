@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isAcceptedGuess, normalizeGuess, validatePuzzle } from "../src/model.ts";
-import { adminConfigured, createSessionCookie, isAdmin, originAllowed, passwordAccepted } from "../src/auth.ts";
+import { originAllowed } from "../src/auth.ts";
 import { moveInCatalog, positionsForOrder } from "../src/ordering.ts";
 import { suggestPuzzle } from "../src/suggestions.ts";
 import { createPlayerToken, createVerificationCode, hashPlayerToken, hashVerificationCode, isRankingEligiblePlay, normalizePlayerName, normalizeRecoveryEmail, playerTokenMatches, recoveryEmailKey, verificationCodeMatches } from "../src/player-identity.ts";
@@ -59,26 +59,6 @@ test("keeps legacy draft validation while live saves require complete puzzle fie
   assert.equal(validatePuzzle({ answer: "Draft", pool: "practice" }, "draft"), null);
   assert.equal(validatePuzzle({ ...puzzle, emoji: "" }, "published"), "Puzzles need an emoji sequence.");
   assert.equal(validatePuzzle(puzzle, "published"), null);
-});
-
-test("signs admin sessions and rejects wrong passwords and tampered cookies", () => {
-  const previousPassword = process.env.ADMIN_PASSWORD;
-  const previousSecret = process.env.ADMIN_SESSION_SECRET;
-  process.env.ADMIN_PASSWORD = "correct horse battery staple";
-  process.env.ADMIN_SESSION_SECRET = "0123456789abcdef0123456789abcdef";
-  try {
-    assert.equal(adminConfigured(), true);
-    assert.equal(passwordAccepted("correct horse battery staple"), true);
-    assert.equal(passwordAccepted("wrong"), false);
-    const cookie = createSessionCookie().split(";")[0];
-    const request = { headers: { get: (name) => name === "cookie" ? cookie : null } };
-    assert.equal(isAdmin(request), true);
-    const tampered = `${cookie.slice(0, -1)}${cookie.endsWith("a") ? "b" : "a"}`;
-    assert.equal(isAdmin({ headers: { get: (name) => name === "cookie" ? tampered : null } }), false);
-  } finally {
-    if (previousPassword === undefined) delete process.env.ADMIN_PASSWORD; else process.env.ADMIN_PASSWORD = previousPassword;
-    if (previousSecret === undefined) delete process.env.ADMIN_SESSION_SECRET; else process.env.ADMIN_SESSION_SECRET = previousSecret;
-  }
 });
 
 test("requires same-origin mutation requests", () => {

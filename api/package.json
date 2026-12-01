@@ -18,7 +18,8 @@
   "dependencies": {
     "@azure/communication-email": "^1.1.0",
     "@azure/data-tables": "13.3.2",
-    "@azure/functions": "4.16.2"
+    "@azure/functions": "4.16.2",
+    "jose": "6.2.10"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

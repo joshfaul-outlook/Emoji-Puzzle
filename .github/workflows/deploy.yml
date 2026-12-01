@@ -1,149 +1,341 @@
 name: Deploy Emojizzle
-
-on:
+'on':
   push:
-    branches: [deploy]
+    branches:
+    - main
+    - deploy
   workflow_dispatch:
-
+    inputs:
+      validate_only:
+        description: Build and validate this revision without deploying (bootstrap artifact)
+        type: boolean
+        default: false
+      validation_run_id:
+        description: Optional successful validation run for this exact revision
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
   id-token: write
-
-concurrency:
-  group: emojizzle-production
-  cancel-in-progress: false
-
 env:
   NODE_VERSION: 22.13.0
   APP_NAME: emoji-daily-prod
   RESOURCE_GROUP: emoji-daily-prod-rg
-
 jobs:
+  existing_release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/deploy'
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+    - name: Find an already validated release for this exact revision
+      id: find
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: node tools/ci/release-artifact.mjs resolve --workflow deploy.yml --artifact emojizzle-release --jobs release_artifact --branches main,deploy
+  validate_web:
+    needs:
+    - existing_release
+    if: ${{ always() && !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.validate_only) && !needs.existing_release.outputs.run_id }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: emojizzle-web-validation-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: |
+          package-lock.json
+          api/package-lock.json
+    - name: Verify release artifact safety
+      run: node --test tools/ci/release-artifact.test.mjs
+    - name: Install web dependencies
+      run: npm ci
+    - name: Lint web app
+      run: npm run lint --if-present
+    - name: Test web app
+      run: npm test --if-present
+    - name: Build static web app
+      env:
+        NEXT_PUBLIC_SITE_URL: https://emojizzle.com
+        NEXT_PUBLIC_ENTRA_TENANT_ID: ${{ vars.ADMIN_TENANT_ID }}
+        NEXT_PUBLIC_ENTRA_CLIENT_ID: ${{ vars.EMOJIZZLE_ADMIN_CLIENT_ID }}
+        NEXT_PUBLIC_ENTRA_API_CLIENT_ID: ${{ vars.ADMIN_API_CLIENT_ID }}
+      run: |
+        test -n "$NEXT_PUBLIC_ENTRA_TENANT_ID"
+        test -n "$NEXT_PUBLIC_ENTRA_CLIENT_ID"
+        test -n "$NEXT_PUBLIC_ENTRA_API_CLIENT_ID"
+        npm run build
+        cp staticwebapp.config.json out/staticwebapp.config.json
+        node -e 'const fs = require("node:fs"); fs.writeFileSync("out/admin-identity-build.json", JSON.stringify({ tenantId: process.env.NEXT_PUBLIC_ENTRA_TENANT_ID, browserClientId: process.env.NEXT_PUBLIC_ENTRA_CLIENT_ID, apiClientId: process.env.NEXT_PUBLIC_ENTRA_API_CLIENT_ID }))'
+    - name: Package rendered smoke tooling with validated build
+      run: |
+        mkdir -p smoke/node_modules
+        cp -a node_modules/playwright-core smoke/node_modules/
+        cp tools/identity/browser-smoke.mjs smoke/
+        tar -czf "$RUNNER_TEMP/web.tgz" out smoke
+    - uses: actions/upload-artifact@v4
+      with:
+        name: emojizzle-release-web-${{ github.sha }}
+        path: ${{ runner.temp }}/web.tgz
+        retention-days: 2
+        if-no-files-found: error
+  validate_api:
+    needs:
+    - existing_release
+    if: ${{ always() && !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.validate_only) && !needs.existing_release.outputs.run_id }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: emojizzle-api-validation-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: |
+          package-lock.json
+          api/package-lock.json
+    - name: Install API dependencies
+      run: npm ci --prefix api
+    - name: Install storage test tooling
+      run: npm ci
+    - name: Test and build API
+      run: npm --prefix api test
+    - name: Package catalog seed tooling
+      run: |
+        mkdir -p seed/api/scripts seed/lib
+        cp package.json seed/
+        cp api/package.json seed/api/
+        cp api/scripts/seed.ts seed/api/scripts/
+        cp lib/puzzles.ts seed/lib/
+        cp -a api/node_modules seed/api/
+    - name: Package API runtime
+      run: |
+        npm prune --omit=dev --prefix api
+        mkdir -p api-runtime
+        cp api/package.json api/package-lock.json api/host.json api-runtime/
+        cp -a api/dist api/node_modules api-runtime/
+        mv api-runtime deploy-api
+        tar -czf "$RUNNER_TEMP/api.tgz" deploy-api seed
+    - uses: actions/upload-artifact@v4
+      with:
+        name: emojizzle-release-api-${{ github.sha }}
+        path: ${{ runner.temp }}/api.tgz
+        retention-days: 2
+        if-no-files-found: error
   validate:
     name: Validate
+    if: ${{ always() && !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.validate_only) && !needs.existing_release.outputs.run_id }}
+    needs:
+    - validate_web
+    - validate_api
+    - existing_release
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install web dependencies
-        run: npm ci
-      - name: Install API dependencies
-        working-directory: api
-        run: npm ci
-      - name: Lint web app
-        run: npm run lint
-      - name: Test web app
-        run: npm test
-      - name: Test API
-        run: npm run api:test
-      - name: Build API
-        run: npm run api:build
-      - name: Build static web app
-        env:
-          NEXT_PUBLIC_SITE_URL: https://emojizzle.com
-        run: |
-          npm run build
-          cp staticwebapp.config.json out/staticwebapp.config.json
-      - name: Store static build
-        uses: actions/upload-artifact@v4
-        with:
-          name: emojizzle-static-build
-          path: out
-          if-no-files-found: error
-
-  deploy:
-    name: Deploy production
-    needs: validate
+    - name: Require successful web and API validation
+      env:
+        WEB_RESULT: ${{ needs.validate_web.result }}
+        API_RESULT: ${{ needs.validate_api.result }}
+      run: |
+        test "$WEB_RESULT" = success
+        test "$API_RESULT" = success
+  release_artifact:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.validate_only)
+    needs:
+    - validate
     runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+    - uses: actions/download-artifact@v4
+      with:
+        name: emojizzle-release-web-${{ github.sha }}
+        path: incoming
+    - uses: actions/download-artifact@v4
+      with:
+        name: emojizzle-release-api-${{ github.sha }}
+        path: incoming
+    - name: Seal validated release bundle
+      run: |
+        mkdir -p release bundle
+        tar -xzf incoming/web.tgz -C release
+        tar -xzf incoming/api.tgz -C release
+        mv release/deploy-api release/api
+        tar -czf bundle/release.tgz -C release .
+        node tools/ci/release-artifact.mjs seal bundle
+    - uses: actions/upload-artifact@v4
+      with:
+        name: emojizzle-release-${{ github.sha }}
+        path: bundle
+        include-hidden-files: 'true'
+        retention-days: 30
+        if-no-files-found: error
+  deploy:
+    needs:
+    - release_artifact
+    - existing_release
+    if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/deploy' && (needs.release_artifact.result == 'success' || needs.existing_release.outputs.run_id)) || (github.event_name == 'workflow_dispatch'
+      && !inputs.validate_only)) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: emojizzle-production
+      cancel-in-progress: false
     environment:
       name: production
       url: https://emojizzle.com
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: api/package-lock.json
-      - name: Install API dependencies
-        run: npm ci --prefix api
-      - name: Restore static build
-        uses: actions/download-artifact@v4
-        with:
-          name: emojizzle-static-build
-          path: out
-      - name: Sign in to Azure with OIDC
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Provision production resources
-        id: infra
-        env:
-          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
-          ADMIN_SESSION_SECRET: ${{ secrets.ADMIN_SESSION_SECRET }}
-          PLAYER_RECOVERY_HMAC_SECRET: ${{ secrets.PLAYER_RECOVERY_HMAC_SECRET }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          EMAIL_DOMAIN_READY: ${{ vars.ACS_EMAIL_DOMAIN_READY || 'false' }}
-          GAME_LAUNCH_DATE: ${{ vars.GAME_LAUNCH_DATE || '2026-08-05' }}
-        run: |
-          if [[ "$EMAIL_DOMAIN_READY" != "true" ]]; then
-            echo "ACS email domain must be verified and ACS_EMAIL_DOMAIN_READY must be true before releasing recoverable identity." >&2
-            exit 1
-          fi
-          node -e 'const value = process.env.GAME_LAUNCH_DATE; const parsed = Date.parse(`${value}T00:00:00Z`); if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) { console.error("GAME_LAUNCH_DATE must be a valid date in YYYY-MM-DD format."); process.exit(1); }'
-          az deployment group create \
-            --name emoji-daily-production \
-            --resource-group "$RESOURCE_GROUP" \
-            --template-file infra/resources.bicep \
-            --parameters location=eastus2 appName="$APP_NAME" adminPassword="$ADMIN_PASSWORD" adminSessionSecret="$ADMIN_SESSION_SECRET" playerRecoveryHmacSecret="$PLAYER_RECOVERY_HMAC_SECRET" openAiApiKey="$OPENAI_API_KEY" gameLaunchDate="$GAME_LAUNCH_DATE" customDomain=emojizzle.com emailDomain=auth.emojizzle.com emailDomainReady="$EMAIL_DOMAIN_READY" \
-            --output none
-          site_name="$(az deployment group show --name emoji-daily-production --resource-group "$RESOURCE_GROUP" --query properties.outputs.staticWebAppName.value --output tsv)"
-          storage_name="$(az deployment group show --name emoji-daily-production --resource-group "$RESOURCE_GROUP" --query properties.outputs.storageAccountName.value --output tsv)"
-          deploy_token="$(az staticwebapp secrets list --name "$site_name" --resource-group "$RESOURCE_GROUP" --query properties.apiKey --output tsv)"
-          connection="$(az storage account show-connection-string --name "$storage_name" --resource-group "$RESOURCE_GROUP" --query connectionString --output tsv)"
-          if [[ -z "$site_name" || -z "$storage_name" || -z "$deploy_token" || -z "$connection" ]]; then
-            echo "One or more required Azure deployment outputs were not returned." >&2
-            exit 1
-          fi
-          echo "::add-mask::$deploy_token"
-          echo "::add-mask::$connection"
-          echo "site_name=$site_name" >> "$GITHUB_OUTPUT"
-          echo "storage_name=$storage_name" >> "$GITHUB_OUTPUT"
-          echo "deploy_token=$deploy_token" >> "$GITHUB_OUTPUT"
-          echo "connection=$connection" >> "$GITHUB_OUTPUT"
-      - name: Seed puzzle catalog
-        env:
-          TABLE_STORAGE_CONNECTION_STRING: ${{ steps.infra.outputs.connection }}
-        run: npm run seed
-      - name: Deploy web app and API
-        uses: Azure/static-web-apps-deploy@v1
-        with:
-          azure_static_web_apps_api_token: ${{ steps.infra.outputs.deploy_token }}
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          action: upload
-          app_location: out
-          output_location: ""
-          api_location: api
-          skip_app_build: true
-      - name: Smoke test production
-        run: |
-          site_url="https://emojizzle.com"
-          curl --fail --retry 5 --retry-delay 5 "$site_url/"
-          puzzle="$(curl --fail --retry 5 --retry-delay 5 "$site_url/api/puzzles/current?mode=daily")"
-          puzzle_id="$(jq -r '.puzzle.id' <<< "$puzzle")"
-          puzzle_pool="$(jq -r '.puzzle.pool' <<< "$puzzle")"
-          status="$(curl --silent --output /dev/null --write-out '%{http_code}' --retry 5 --retry-delay 5 \
-            -H "Origin: $site_url" -H 'Content-Type: application/json' \
-            --data "{\"puzzleId\":\"$puzzle_id\",\"pool\":\"$puzzle_pool\",\"guess\":\"__production_smoke_test__\"}" \
-            "$site_url/api/guess")"
-          test "$status" = "401"
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+    - name: Resolve successful validation for this exact revision
+      id: validated
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VALIDATION_RUN_ID: ${{ needs.existing_release.outputs.run_id || (github.event_name == 'push' && github.run_id || inputs.validation_run_id) }}
+      run: |
+        resolve_args=(resolve --workflow deploy.yml --artifact emojizzle-release --jobs release_artifact --branches main,deploy)
+        if [[ -n "$VALIDATION_RUN_ID" ]]; then
+          resolve_args+=(--run-id "$VALIDATION_RUN_ID")
+        fi
+        node tools/ci/release-artifact.mjs "${resolve_args[@]}"
+    - name: Download validated release
+      uses: actions/download-artifact@v4
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.validated.outputs.run_id }}
+        artifact-ids: ${{ steps.validated.outputs.artifact_id }}
+        path: bundle
+        merge-multiple: 'true'
+    - name: Verify and unpack validated release
+      run: |
+        node tools/ci/release-artifact.mjs verify bundle
+        mkdir -p release
+        tar -xzf bundle/release.tgz -C release
+    - name: Verify admin identity configuration matches the sealed frontend
+      env:
+        ADMIN_TENANT_ID: ${{ vars.ADMIN_TENANT_ID }}
+        ADMIN_API_CLIENT_ID: ${{ vars.ADMIN_API_CLIENT_ID }}
+        ADMIN_BROWSER_CLIENT_ID: ${{ vars.EMOJIZZLE_ADMIN_CLIENT_ID }}
+      run: |
+        node -e 'const c = JSON.parse(require("node:fs").readFileSync("release/out/admin-identity-build.json", "utf8")); for (const [key, env] of [["tenantId", "ADMIN_TENANT_ID"], ["apiClientId", "ADMIN_API_CLIENT_ID"], ["browserClientId", "ADMIN_BROWSER_CLIENT_ID"]]) if (!process.env[env] || c[key] !== process.env[env]) { console.error(`Identity configuration mismatch: ${env}`); process.exit(1); }'
+    - name: Sign in to Azure with OIDC
+      uses: azure/login@v2
+      with:
+        client-id: ${{ secrets.AZURE_CLIENT_ID }}
+        tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+        subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+    - name: Provision production resources
+      id: infra
+      env:
+        ADMIN_TENANT_ID: ${{ vars.ADMIN_TENANT_ID }}
+        ADMIN_API_CLIENT_ID: ${{ vars.ADMIN_API_CLIENT_ID }}
+        ADMIN_BROWSER_CLIENT_IDS: ${{ vars.EMOJIZZLE_ADMIN_CLIENT_ID }}
+        ADMIN_AUTOMATION_CLIENT_IDS: ${{ vars.EMOJIZZLE_AUTOMATION_CLIENT_IDS }}
+        ADMIN_SMOKE_CLIENT_IDS: ${{ vars.EMOJIZZLE_SMOKE_CLIENT_ID }}
+        PLAYER_RECOVERY_HMAC_SECRET: ${{ secrets.PLAYER_RECOVERY_HMAC_SECRET }}
+        OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        EMAIL_DOMAIN_READY: ${{ vars.ACS_EMAIL_DOMAIN_READY || 'false' }}
+        GAME_LAUNCH_DATE: ${{ vars.GAME_LAUNCH_DATE || '2026-08-05' }}
+      run: |
+        test -n "$ADMIN_TENANT_ID"
+        test -n "$ADMIN_API_CLIENT_ID"
+        test -n "$ADMIN_BROWSER_CLIENT_IDS"
+        test -n "$ADMIN_SMOKE_CLIENT_IDS"
+        if [[ "$EMAIL_DOMAIN_READY" != "true" ]]; then
+          echo "ACS email domain must be verified and ACS_EMAIL_DOMAIN_READY must be true before releasing recoverable identity." >&2
+          exit 1
+        fi
+        node -e 'const value = process.env.GAME_LAUNCH_DATE; const parsed = Date.parse(`${value}T00:00:00Z`); if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) { console.error("GAME_LAUNCH_DATE must be a valid date in YYYY-MM-DD format."); process.exit(1); }'
+        az deployment group create \
+          --name emoji-daily-production \
+          --resource-group "$RESOURCE_GROUP" \
+          --template-file infra/resources.bicep \
+          --parameters location=eastus2 appName="$APP_NAME" adminTenantId="$ADMIN_TENANT_ID" adminApiClientId="$ADMIN_API_CLIENT_ID" adminBrowserClientIds="$ADMIN_BROWSER_CLIENT_IDS" adminAutomationClientIds="$ADMIN_AUTOMATION_CLIENT_IDS" adminSmokeClientIds="$ADMIN_SMOKE_CLIENT_IDS" playerRecoveryHmacSecret="$PLAYER_RECOVERY_HMAC_SECRET" openAiApiKey="$OPENAI_API_KEY" gameLaunchDate="$GAME_LAUNCH_DATE" customDomain=emojizzle.com emailDomain=auth.emojizzle.com emailDomainReady="$EMAIL_DOMAIN_READY" \
+          --output none
+        site_name="$(az deployment group show --name emoji-daily-production --resource-group "$RESOURCE_GROUP" --query properties.outputs.staticWebAppName.value --output tsv)"
+        storage_name="$(az deployment group show --name emoji-daily-production --resource-group "$RESOURCE_GROUP" --query properties.outputs.storageAccountName.value --output tsv)"
+        deploy_token="$(az staticwebapp secrets list --name "$site_name" --resource-group "$RESOURCE_GROUP" --query properties.apiKey --output tsv)"
+        connection="$(az storage account show-connection-string --name "$storage_name" --resource-group "$RESOURCE_GROUP" --query connectionString --output tsv)"
+        if [[ -z "$site_name" || -z "$storage_name" || -z "$deploy_token" || -z "$connection" ]]; then
+          echo "One or more required Azure deployment outputs were not returned." >&2
+          exit 1
+        fi
+        echo "::add-mask::$deploy_token"
+        echo "::add-mask::$connection"
+        echo "site_name=$site_name" >> "$GITHUB_OUTPUT"
+        echo "storage_name=$storage_name" >> "$GITHUB_OUTPUT"
+        echo "deploy_token=$deploy_token" >> "$GITHUB_OUTPUT"
+        echo "connection=$connection" >> "$GITHUB_OUTPUT"
+    - name: Seed puzzle catalog
+      env:
+        TABLE_STORAGE_CONNECTION_STRING: ${{ steps.infra.outputs.connection }}
+      run: npm --prefix release/seed/api run seed
+    - name: Deploy web app and API
+      uses: Azure/static-web-apps-deploy@v1
+      with:
+        azure_static_web_apps_api_token: ${{ steps.infra.outputs.deploy_token }}
+        repo_token: ${{ secrets.GITHUB_TOKEN }}
+        action: upload
+        app_location: release/out
+        output_location: ''
+        api_location: release/api
+        skip_app_build: 'true'
+        skip_api_build: 'true'
+    - name: Smoke test production
+      run: |
+        site_url="https://emojizzle.com"
+        curl --fail --retry 5 --retry-delay 5 "$site_url/"
+        puzzle="$(curl --fail --retry 5 --retry-delay 5 "$site_url/api/puzzles/current?mode=daily")"
+        puzzle_id="$(jq -r '.puzzle.id' <<< "$puzzle")"
+        puzzle_pool="$(jq -r '.puzzle.pool' <<< "$puzzle")"
+        status="$(curl --silent --output /dev/null --write-out '%{http_code}' --retry 5 --retry-delay 5 \
+          -H "Origin: $site_url" -H 'Content-Type: application/json' \
+          --data "{\"puzzleId\":\"$puzzle_id\",\"pool\":\"$puzzle_pool\",\"guess\":\"__production_smoke_test__\"}" \
+          "$site_url/api/guess")"
+        test "$status" = "401"
+    - name: Sign in as scoped admin smoke identity
+      uses: azure/login@v2
+      with:
+        client-id: ${{ vars.EMOJIZZLE_SMOKE_CLIENT_ID }}
+        tenant-id: ${{ vars.ADMIN_TENANT_ID }}
+        allow-no-subscriptions: true
+    - name: Verify Microsoft admin authorization
+      env:
+        ADMIN_TENANT_ID: ${{ vars.ADMIN_TENANT_ID }}
+        ADMIN_API_CLIENT_ID: ${{ vars.ADMIN_API_CLIENT_ID }}
+      run: |
+        set -euo pipefail
+        site_url="https://emojizzle.com"
+        header_file="$(mktemp "$RUNNER_TEMP/admin-header.XXXXXX")"
+        identity_file="$(mktemp "$RUNNER_TEMP/admin-identity.XXXXXX")"
+        trap 'rm -f "$header_file" "$identity_file"' EXIT
+        token="$(az account get-access-token --tenant "$ADMIN_TENANT_ID" --resource "api://$ADMIN_API_CLIENT_ID" --query accessToken --output tsv)"
+        test -n "$token"
+        echo "::add-mask::$token"
+        chmod 600 "$header_file" "$identity_file"
+        printf 'Authorization: Bearer %s\n' "$token" > "$header_file"
+        unset token
+        anonymous="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$site_url/api/admin/identity")"
+        test "$anonymous" = '401'
+        curl --fail --silent --show-error --header @"$header_file" "$site_url/api/admin/identity" > "$identity_file"
+        node -e 'const result = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (!result.authenticated || result.project !== "emojizzle" || result.identity?.type !== "application") process.exit(1)' "$identity_file"
+        curl --fail --silent --show-error --header @"$header_file" "$site_url/api/manage/puzzles" > /dev/null
+        forbidden="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --request POST --header @"$header_file" --header "Origin: $site_url" --header 'Content-Type: application/json' --data '{}' "$site_url/api/manage/puzzles")"
+        test "$forbidden" = '403'
+        smoke_browser="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+        test -n "$smoke_browser"
+        SMOKE_SITE_ORIGIN="$site_url" SMOKE_HEADER_FILE="$header_file" SMOKE_CHROME="$smoke_browser" node release/smoke/browser-smoke.mjs

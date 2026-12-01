@@ -95,11 +95,12 @@ test("rankings storage, schedule and authenticated API integration", async (t) =
     assert.equal((await playerPreferences(request("players/me/preferences", identity, { publicStats: true }, "PATCH"), context)).status, 403);
   });
   await t.test("public preview and context spoofing cannot reveal Daily answers", async () => {
-    assert.equal((await currentPuzzle(request("puzzles/current?mode=next"))).status, 403);
-    assert.equal((await currentPuzzle(request("puzzles/current?puzzle=1"))).status, 403);
+    assert.equal((await currentPuzzle(request("puzzles/current?mode=next"))).status, 401);
+    assert.equal((await currentPuzzle(request("puzzles/current?puzzle=1"))).status, 401);
     for (const playContext of ["practice", "challenge", "author-test"]) {
       const response = await playsStart(request("plays/start", bob, { puzzleId: second.id, pool: "daily", playId: randomUUID(), context: playContext }), context);
-      assert.ok([400, 403].includes(response.status));
+      assert.ok([400, 401, 403].includes(response.status));
+      if (playContext === "author-test") assert.equal(response.jsonBody.code, "ADMIN_AUTH_REQUIRED");
       assert.equal(JSON.stringify(response).includes("Second answer"), false);
     }
     for (const handler of [guess, hint, reveal]) {

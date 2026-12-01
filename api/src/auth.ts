@@ -1,53 +1,110 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { HttpRequest } from "@azure/functions";
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey, type JWTPayload } from "jose";
 
-export const sessionCookieName = "emoji_admin_session";
-const twelveHours = 12 * 60 * 60;
+const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const authHeader = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
-function safeEqual(left: string, right: string) {
-  const a = createHash("sha256").update(left).digest();
-  const b = createHash("sha256").update(right).digest();
-  return timingSafeEqual(a, b);
+export type AdminOperation = "identity" | "puzzles.read" | "puzzles.write" | "feedback.read" | "player.read" | "daily.void" | "puzzles.suggest" | "preview";
+export type AdminIdentity = { type: "user" | "application"; id: string; tenantId: string; name?: string; permissions: string[] };
+export type AdminAuthResult = { status: "ok"; identity: AdminIdentity } | { status: "unauthenticated" | "forbidden" | "unavailable" };
+export interface AdminConfig {
+  tenantId: string;
+  apiClientId: string;
+  browserClientIds: string[];
+  automationClientIds: string[];
+  smokeClientIds: string[];
 }
 
-function signature(payload: string, secret: string) {
-  return createHmac("sha256", secret).update(payload).digest("base64url");
+function ids(value: string | undefined): string[] {
+  return (value ?? "").split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
 }
 
-function configuredSecrets() {
-  const password = process.env.ADMIN_PASSWORD;
-  const secret = process.env.ADMIN_SESSION_SECRET;
-  return password && secret && secret.length >= 32 ? { password, secret } : null;
+export function adminConfig(): AdminConfig | null {
+  const tenantId = (process.env.ADMIN_TENANT_ID ?? "").trim().toLowerCase();
+  const apiClientId = (process.env.ADMIN_API_CLIENT_ID ?? "").trim().toLowerCase();
+  const browserClientIds = ids(process.env.ADMIN_BROWSER_CLIENT_IDS);
+  const automationClientIds = ids(process.env.ADMIN_AUTOMATION_CLIENT_IDS);
+  const smokeClientIds = ids(process.env.ADMIN_SMOKE_CLIENT_IDS);
+  if (!guid.test(tenantId) || !guid.test(apiClientId) || !browserClientIds.length
+    || ![...browserClientIds, ...automationClientIds, ...smokeClientIds].every((id) => guid.test(id))) return null;
+  // A client is either a browser or an application identity; a configuration
+  // mistake must never broaden a principal's privileges.
+  const all = [...browserClientIds, ...automationClientIds, ...smokeClientIds];
+  if (new Set(all).size !== all.length) return null;
+  return { tenantId, apiClientId, browserClientIds, automationClientIds, smokeClientIds };
 }
 
-export function adminConfigured() { return configuredSecrets() !== null; }
-
-export function passwordAccepted(candidate: string) {
-  const secrets = configuredSecrets();
-  return Boolean(secrets && safeEqual(candidate, secrets.password));
+function stringClaim(payload: JWTPayload, name: string): string | undefined {
+  const value = payload[name];
+  return typeof value === "string" ? value : undefined;
 }
 
-export function createSessionCookie() {
-  const secrets = configuredSecrets();
-  if (!secrets) throw new Error("Admin is not configured");
-  const expires = Math.floor(Date.now() / 1000) + twelveHours;
-  const payload = Buffer.from(JSON.stringify({ expires })).toString("base64url");
-  return `${sessionCookieName}=${payload}.${signature(payload, secrets.secret)}; Path=/; Max-Age=${twelveHours}; HttpOnly; Secure; SameSite=Strict`;
+export class AdminKeyUnavailable extends Error {
+  constructor() { super("Microsoft signing keys are unavailable"); }
 }
 
-export function clearSessionCookie() {
-  return `${sessionCookieName}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`;
+/** Classify signing-key retrieval failures separately from an unknown kid.
+ * Runtime supplies only the fixed Microsoft tenant resolver; tests can wrap
+ * an injected resolver without adding a configurable key URL to production. */
+export function wrapMicrosoftKeyResolver(resolver: JWTVerifyGetKey): JWTVerifyGetKey {
+  return async (...args) => {
+    try { return await resolver(...args); }
+    catch (error) {
+      const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+      if (code === "ERR_JWKS_NO_MATCHING_KEY" || code === "ERR_JOSE_NOT_SUPPORTED") throw error;
+      throw new AdminKeyUnavailable();
+    }
+  };
 }
 
-export function isAdmin(request: HttpRequest) {
-  const secrets = configuredSecrets();
-  if (!secrets) return false;
-  const cookie = request.headers.get("cookie")?.split(";").map((value) => value.trim()).find((value) => value.startsWith(`${sessionCookieName}=`))?.slice(sessionCookieName.length + 1);
-  if (!cookie) return false;
-  const [payload, received] = cookie.split(".");
-  if (!payload || !received || !safeEqual(received, signature(payload, secrets.secret))) return false;
-  try { return Number((JSON.parse(Buffer.from(payload, "base64url").toString()) as { expires?: number }).expires) > Math.floor(Date.now() / 1000); }
-  catch { return false; }
+/** Verifies a signed Entra API access token. Tests may pass a local JWK resolver;
+ * production constructs its resolver exclusively from the configured tenant. */
+export async function verifyAdminToken(token: string, config: AdminConfig, keyResolver: JWTVerifyGetKey): Promise<AdminAuthResult> {
+  let payload: JWTPayload;
+  try {
+    ({ payload } = await jwtVerify(token, keyResolver, {
+      issuer: `https://login.microsoftonline.com/${config.tenantId}/v2.0`,
+      audience: config.apiClientId,
+      algorithms: ["RS256"],
+      requiredClaims: ["iss", "aud", "exp", "iat", "tid", "oid", "azp", "ver"],
+      clockTolerance: 0,
+    }));
+  } catch (error) {
+    // A signing-key outage is not a valid credential, but is different from a
+    // bad token so the caller can show a recoverable service error.
+    if (error instanceof AdminKeyUnavailable) return { status: "unavailable" };
+    return { status: "unauthenticated" };
+  }
+  const tenantId = stringClaim(payload, "tid")?.toLowerCase();
+  const id = stringClaim(payload, "oid")?.toLowerCase();
+  const clientId = stringClaim(payload, "azp")?.toLowerCase();
+  if (tenantId !== config.tenantId.toLowerCase() || !id || !guid.test(id) || !clientId || !guid.test(clientId) || payload.ver !== "2.0") return { status: "unauthenticated" };
+  const roles = Array.isArray(payload.roles) && payload.roles.every((role) => typeof role === "string") ? payload.roles as string[] : [];
+  const scope = typeof payload.scp === "string" ? payload.scp.split(/\s+/).filter(Boolean) : [];
+  const name = typeof payload.name === "string" && payload.name.length <= 256 ? payload.name : undefined;
+
+  if (payload.idtyp !== "app" && config.browserClientIds.includes(clientId) && scope.includes("Admin.Access") && roles.includes("Emojizzle.Admin")) {
+    return { status: "ok", identity: { type: "user", id, tenantId, ...(name ? { name } : {}), permissions: ["admin"] } };
+  }
+  // Entra's idtyp=app access-token optional claim must be enabled on the API
+  // registration. Application roles and delegated scopes are separate.
+  if (payload.idtyp === "app" && scope.length === 0) {
+    if (config.automationClientIds.includes(clientId) && roles.includes("Emojizzle.Automation")) {
+      return { status: "ok", identity: { type: "application", id, tenantId, ...(name ? { name } : {}), permissions: ["automation"] } };
+    }
+    if (config.smokeClientIds.includes(clientId) && roles.includes("Emojizzle.Smoke")) {
+      return { status: "ok", identity: { type: "application", id, tenantId, ...(name ? { name } : {}), permissions: ["smoke"] } };
+    }
+  }
+  return { status: "forbidden" };
+}
+
+let remoteKeys: { tenantId: string; resolver: JWTVerifyGetKey } | undefined;
+function keyResolver(tenantId: string): JWTVerifyGetKey {
+  if (!remoteKeys || remoteKeys.tenantId !== tenantId) {
+    remoteKeys = { tenantId, resolver: wrapMicrosoftKeyResolver(createRemoteJWKSet(new URL(`https://login.microsoftonline.com/${tenantId}/discovery/v2.0/keys`))) };
+  }
+  return remoteKeys.resolver;
 }
 
 export function originAllowed(request: HttpRequest) {
@@ -61,4 +118,40 @@ export function originAllowed(request: HttpRequest) {
     const configuredOrigin = process.env.SITE_ORIGIN;
     return origin === configuredOrigin || originUrl.host === expectedHost || (originUrl.hostname === "localhost" && requestUrl.hostname === "localhost");
   } catch { return false; }
+}
+
+/** Admin bearer credentials are accepted only from configured browser origins.
+ * Requests without an Origin header (for example a federated CI client) are
+ * authenticated solely by their token and limited application role. */
+export function adminOriginAllowed(request: HttpRequest): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  const allowed = [process.env.SITE_ORIGIN ?? "", ...(process.env.ADMIN_ALLOWED_ORIGINS ?? "").split(",")]
+    .map((value) => value.trim()).filter(Boolean);
+  return allowed.includes(origin);
+}
+
+export async function authenticateAdmin(request: HttpRequest): Promise<AdminAuthResult> {
+  const header = request.headers.get("authorization") ?? "";
+  const token = authHeader.exec(header)?.[1];
+  if (!token) return { status: "unauthenticated" };
+  const config = adminConfig();
+  if (!config) return { status: "unavailable" };
+  if (!adminOriginAllowed(request)) return { status: "forbidden" };
+  const result = await verifyAdminToken(token, config, keyResolver(config.tenantId));
+  if (result.status === "ok" && result.identity.type === "user" && request.method && !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase()) && !request.headers.get("origin")) return { status: "forbidden" };
+  return result;
+}
+
+export function permitsOperation(identity: AdminIdentity, operation: AdminOperation): boolean {
+  if (identity.type === "user" && identity.permissions.includes("admin")) return true;
+  if (identity.type !== "application") return false;
+  if (identity.permissions.includes("smoke")) return ["identity", "puzzles.read"].includes(operation);
+  return identity.permissions.includes("automation") && ["identity", "puzzles.read", "puzzles.write", "puzzles.suggest", "preview"].includes(operation);
+}
+
+export async function authorizeAdmin(request: HttpRequest, operation: AdminOperation): Promise<AdminAuthResult> {
+  const result = await authenticateAdmin(request);
+  if (result.status !== "ok") return result;
+  return permitsOperation(result.identity, operation) ? result : { status: "forbidden" };
 }

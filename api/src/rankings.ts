@@ -7,7 +7,7 @@ import { listPlays, listRankingPlayers, puzzleTable, type PlayerRecord } from ".
 type Snapshot = { id: string; asOf: string; launchDate: string; from: string; through: string; chunks: number; ruleVersion: number; assignmentsVersion: string };
 type Meta = TableEntity & { snapshotJson: string };
 const refreshMs = 5 * 60_000;
-export class RankingsError extends Error { constructor(message: string, public status = 503) { super(message); } }
+export class RankingsError extends Error { constructor(message: string, public status = 503, public code?: string) { super(message); } }
 async function metadata() {
   try { return await puzzleTable().getEntity<Meta>("Rankings", "current"); }
   catch (error) { if ((error as { statusCode?: number }).statusCode === 404) return null; throw error; }

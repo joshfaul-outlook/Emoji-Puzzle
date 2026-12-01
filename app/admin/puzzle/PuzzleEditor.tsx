@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { AdminPuzzle } from "../../../lib/admin-types";
 import { dismissAdminKeyboard, dismissKeyboardForAdminAction, normalizeEmojiSequence, puzzleListReturnUrl } from "../../../lib/admin-ui";
+import { adminFetch, adminIdentity } from "../../../lib/admin-auth";
 import { AdminHeader } from "../AdminHeader";
 import { AdminLogin } from "../AdminLogin";
 import { EmojiSearch } from "./EmojiSearch";
@@ -12,6 +13,9 @@ const blank: AdminPuzzle = { id: "", number: 0, pool: "practice", position: 0, s
 export function PuzzleEditor() {
   const [puzzle, setPuzzle] = useState<AdminPuzzle>(blank);
   const [auth, setAuth] = useState<"loading" | "signed-in" | "signed-out">("loading");
+  const [identityName, setIdentityName] = useState("");
+  const [authReason, setAuthReason] = useState("");
+  const [loadError, setLoadError] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -25,13 +29,22 @@ export function PuzzleEditor() {
 
   const load = useCallback(async () => {
     if (id === null) return;
-    const session = await fetch("/api/manage/session", { cache: "no-store" });
-    if (!session.ok || !(await session.json() as { authenticated?: boolean }).authenticated) { setAuth("signed-out"); return; }
+    setLoadError(false);
+    setError("");
+    let session;
+    try { session = await adminIdentity(); }
+    catch (failure) { setAuthReason(failure instanceof Error ? failure.message : "Sign-in is unavailable."); setAuth("signed-out"); return; }
+    if (!session.identity) { setAuthReason(session.status === 403 ? "This Microsoft account does not have admin access." : session.status === 503 ? "Administration is not configured yet." : ""); setAuth("signed-out"); return; }
+    setIdentityName(session.identity.identity.name ?? session.identity.identity.id);
     if (!id) { setPuzzle(blank); setAuth("signed-in"); return; }
-    const response = await fetch(`/api/manage/puzzles/${encodeURIComponent(id)}`, { cache: "no-store" });
-    if (response.status === 401) { setAuth("signed-out"); return; }
-    if (!response.ok) { setError("This puzzle could not be loaded."); setAuth("signed-in"); return; }
-    const loaded = await response.json() as AdminPuzzle;
+    let response: Response;
+    try { response = await adminFetch(`/api/manage/puzzles/${encodeURIComponent(id)}`, { cache: "no-store" }); }
+    catch { setError("This puzzle could not be loaded. Please try again."); setLoadError(true); setAuth("signed-in"); return; }
+    if (response.status === 401 || response.status === 403) { setAuth("signed-out"); return; }
+    if (!response.ok) { setError("This puzzle could not be loaded."); setLoadError(true); setAuth("signed-in"); return; }
+    let loaded: AdminPuzzle;
+    try { loaded = await response.json() as AdminPuzzle; }
+    catch { setError("This puzzle could not be loaded. Please try again."); setLoadError(true); setAuth("signed-in"); return; }
     setPuzzle(loaded);
     setLoadedPosition(loaded.position);
     setDirty(loaded.status !== "published");
@@ -61,16 +74,18 @@ export function PuzzleEditor() {
     if (id && !window.confirm("Save these changes to the live puzzle?")) return;
     if (id && puzzle.pool === "daily" && loadedPosition > 0 && next.position !== loadedPosition && !window.confirm("Change this puzzle’s position in the Daily rotation?")) return;
     setBusy(true); setError(""); setNotice("");
-    const response = await fetch(id ? `/api/manage/puzzles/${encodeURIComponent(id)}` : "/api/manage/puzzles", {
-      method: id ? "PATCH" : "POST",
-      headers: { "content-type": "application/json", ...(id && puzzle.etag ? { "if-match": puzzle.etag } : {}) },
-      body: JSON.stringify(next),
-    });
-    setBusy(false);
-    const data = await response.json().catch(() => ({})) as AdminPuzzle & { error?: string };
-    if (!response.ok) { setError(response.status === 409 ? "Someone else changed this puzzle. Reload before saving again." : data.error ?? "The puzzle could not be saved."); return; }
-    setPuzzle(data); setLoadedPosition(data.position); setDirty(false); setNotice("Saved and live");
-    window.location.replace(puzzleListReturnUrl(returnTo, data.number));
+    try {
+      const response = await adminFetch(id ? `/api/manage/puzzles/${encodeURIComponent(id)}` : "/api/manage/puzzles", {
+        method: id ? "PATCH" : "POST",
+        headers: { "content-type": "application/json", ...(id && puzzle.etag ? { "if-match": puzzle.etag } : {}) },
+        body: JSON.stringify(next),
+      });
+      const data = await response.json().catch(() => ({})) as AdminPuzzle & { error?: string };
+      if (!response.ok) { setError(response.status === 409 ? "Someone else changed this puzzle. Reload before saving again." : data.error ?? "The puzzle could not be saved."); return; }
+      setPuzzle(data); setLoadedPosition(data.position); setDirty(false); setNotice("Saved and live");
+      window.location.replace(puzzleListReturnUrl(returnTo, data.number));
+    } catch { setError("The puzzle could not be saved. Please try again."); }
+    finally { setBusy(false); }
   }
 
   async function getAiHelp() {
@@ -78,7 +93,7 @@ export function PuzzleEditor() {
     if (!puzzle.answer.trim()) { setError("Enter an answer before asking for AI help."); return; }
     setAiBusy(true); setError("");
     try {
-      const response = await fetch("/api/manage/puzzle-suggestions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answer: puzzle.answer.trim() }) });
+      const response = await adminFetch("/api/manage/puzzle-suggestions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answer: puzzle.answer.trim() }) });
       const data = await response.json().catch(() => ({})) as typeof aiSuggestion & { error?: string };
       if (!response.ok || !data) throw new Error(data.error ?? "AI help is unavailable.");
       setAiSuggestion(data);
@@ -96,18 +111,21 @@ export function PuzzleEditor() {
     dismissAdminKeyboard();
     if (!id || puzzle.readOnly || !window.confirm(`Delete “${puzzle.answer}”? This cannot be undone.`)) return;
     setBusy(true);
-    const response = await fetch(`/api/manage/puzzles/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "if-match": puzzle.etag } });
-    setBusy(false);
-    if (!response.ok) { setError(response.status === 409 ? "Someone else changed this puzzle. Reload before deleting it." : "The puzzle could not be deleted."); return; }
-    window.location.replace(returnTo);
+    try {
+      const response = await adminFetch(`/api/manage/puzzles/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "if-match": puzzle.etag } });
+      if (!response.ok) { setError(response.status === 409 ? "Someone else changed this puzzle. Reload before deleting it." : "The puzzle could not be deleted."); return; }
+      window.location.replace(returnTo);
+    } catch { setError("The puzzle could not be deleted. Please try again."); }
+    finally { setBusy(false); }
   }
 
   if (auth === "loading") return <main className="utility-page" aria-busy="true"><h1>Opening editor…</h1></main>;
-  if (auth === "signed-out") return <AdminLogin onSuccess={() => void load()} />;
+  if (auth === "signed-out") return <AdminLogin reason={authReason} onSuccess={() => void load()} />;
+  if (loadError) return <main className="utility-page"><p role="alert">{error}</p><button type="button" onClick={() => void load()}>Try again</button><a href="/admin/">All puzzles</a></main>;
 
   return (
     <main className="admin-shell editor-shell" onClickCapture={(event) => dismissKeyboardForAdminAction(event.target)}>
-      <AdminHeader title={id ? `Puzzle #${puzzle.number}` : "New puzzle"} />
+      <AdminHeader title={id ? `Puzzle #${puzzle.number}` : "New puzzle"} identity={identityName} />
       <form className="puzzle-editor" onSubmit={(event) => void save(event)}>
         <div className="editor-title"><div><a className="back-link" href={id ? puzzleListReturnUrl(returnTo, puzzle.number) : returnTo}>← All puzzles</a><p className="admin-eyebrow">{puzzle.readOnly ? `Daily ${puzzle.dailyDate} · read only` : id ? `${puzzle.pool} · live` : "New puzzle"}</p><h1>{puzzle.answer || "Untitled puzzle"}</h1></div><div className="live-preview"><span>{puzzle.emoji || "✨  ❓"}</span><small>Player preview</small></div></div>
         {puzzle.readOnly && <p className="readonly-notice">This Daily puzzle has already run. Its content and position are locked.</p>}
@@ -130,7 +148,7 @@ export function PuzzleEditor() {
           {!puzzle.readOnly && <button className="primary-button admin-primary" type="submit" disabled={busy || !dirty}>{busy ? "Saving…" : "Save"}</button>}
           <span className="save-notice" aria-live="polite">{notice}</span>
         </div>
-        {error && <p className="form-error sticky-error" role="alert">{error}</p>}
+        {error && <p className="form-error sticky-error" role="alert">{error}{id && !dirty && <button type="button" onClick={() => void load()}>Try again</button>}</p>}
       </form>
     </main>
   );

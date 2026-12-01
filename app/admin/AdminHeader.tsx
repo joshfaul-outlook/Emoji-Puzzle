@@ -1,18 +1,18 @@
 "use client";
 
 import { dismissAdminKeyboard } from "../../lib/admin-ui";
+import { signOutAdmin } from "../../lib/admin-auth";
 
-export function AdminHeader({ title }: { title: string }) {
+export function AdminHeader({ title, identity }: { title: string; identity?: string }) {
   async function logout() {
     dismissAdminKeyboard();
-    await fetch("/api/manage/session", { method: "DELETE" });
-    window.location.replace("/admin/");
+    await signOutAdmin();
   }
 
   return (
     <header className="admin-header">
       <a className="brand" href="/admin/">emojizzle</a>
-      <span className="admin-header-title">{title}</span>
+      <span className="admin-header-title">{title}{identity ? ` · ${identity}` : ""}</span>
       <button className="quiet-button" type="button" onClick={logout}>Log out</button>
     </header>
   );

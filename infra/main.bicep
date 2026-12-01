@@ -5,10 +5,11 @@ param location string = 'eastus2'
 param resourceGroupName string = 'emoji-daily-prod-rg'
 @minLength(3)
 param appName string = 'emoji-daily-prod'
-@secure()
-param adminPassword string
-@secure()
-param adminSessionSecret string
+param adminTenantId string
+param adminApiClientId string
+param adminBrowserClientIds string
+param adminAutomationClientIds string = ''
+param adminSmokeClientIds string = ''
 @secure()
 param playerRecoveryHmacSecret string
 @secure()
@@ -37,8 +38,11 @@ module production './resources.bicep' = {
   params: {
     location: location
     appName: appName
-    adminPassword: adminPassword
-    adminSessionSecret: adminSessionSecret
+    adminTenantId: adminTenantId
+    adminApiClientId: adminApiClientId
+    adminBrowserClientIds: adminBrowserClientIds
+    adminAutomationClientIds: adminAutomationClientIds
+    adminSmokeClientIds: adminSmokeClientIds
     playerRecoveryHmacSecret: playerRecoveryHmacSecret
     openAiApiKey: openAiApiKey
     gameLaunchDate: gameLaunchDate

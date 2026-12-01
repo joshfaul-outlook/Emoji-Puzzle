@@ -6,6 +6,7 @@ import type { PublicPuzzle } from "../lib/public-puzzle";
 import { KnowingMark } from "./components/KnowingMark";
 import { PlayerIdentityGate } from "./PlayerIdentityGate";
 import { restorePracticePosition } from "../lib/play-state";
+import { adminFetch } from "../lib/admin-auth";
 
 type LoaderMode = "daily" | "practice" | "next";
 
@@ -20,7 +21,8 @@ export function GameLoader({ mode }: { mode: LoaderMode }) {
       const savedPosition = restorePracticePosition(localStorage);
       if (savedPosition !== null) parameters.set("puzzle", String(savedPosition));
     }
-    fetch(`/api/puzzles/current?${parameters.toString()}`, { headers: { accept: "application/json" } })
+    const request = mode === "next" || (mode !== "practice" && parameters.has("puzzle")) ? adminFetch : fetch;
+    request(`/api/puzzles/current?${parameters.toString()}`, { headers: { accept: "application/json" } })
       .then(async (response) => {
         if (!response.ok) {
           const failure = await response.json().catch(() => null) as { error?: string } | null;
@@ -40,6 +42,7 @@ export function GameLoader({ mode }: { mode: LoaderMode }) {
         <p>{error}</p>
         <button className="primary-button" type="button" onClick={() => window.location.reload()}>Try again</button>
         <a href="/practice/">Play Practice</a>
+        {mode === "next" && <a href="/admin/">Sign in to administer puzzles</a>}
       </main>
     );
   }

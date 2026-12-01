@@ -4,15 +4,37 @@
 
 `infra/main.bicep` deploys the `emoji-daily-prod-rg` resource group in `eastus2`, a Free Static Web App, a dedicated Standard LRS storage account, the `PuzzleCatalog`, `PuzzleFeedback`, `PlayerDirectory`, `PlayerVerifications`, and `PuzzlePlays` tables, encrypted application settings, and a $5 subscription budget alert. `infra/email-bootstrap.bicep` creates the Azure Communication Services Email resources once; recurring deployments link but never rewrite the verified custom-domain resource. Storage names receive a deterministic unique suffix.
 
-Before provisioning, confirm the active Azure tenant and subscription. The deployment requires a budget notification email, `ADMIN_PASSWORD`, a random `ADMIN_SESSION_SECRET`, and a separate random `PLAYER_RECOVERY_HMAC_SECRET`; both secrets must contain at least 32 characters. Do not commit any of these values.
+Before provisioning, confirm the active Azure tenant and subscription. The deployment requires a budget notification email and a random `PLAYER_RECOVERY_HMAC_SECRET` of at least 32 characters. Do not commit the secret. Admin access uses Microsoft Entra; see [the shared admin identity guide](SHARED_ADMIN_IDENTITY.md).
 
-GitHub production must define `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, and `PLAYER_RECOVERY_HMAC_SECRET` in its protected `production` environment. Set the protected environment variable `GAME_LAUNCH_DATE` to the UTC date that should serve the first Daily puzzle, using `YYYY-MM-DD`; deployments default to `2026-08-05` when it is absent. Set `ACS_EMAIL_DOMAIN_READY` to `true` only after Azure reports the custom email domain fully verified. The Azure identity uses OIDC and is granted Contributor only on `emoji-daily-prod-rg`. Subscription-scope bootstrap and budget changes are run manually by an authorized subscription operator.
+GitHub production must define `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, and `PLAYER_RECOVERY_HMAC_SECRET` in its protected `production` environment. Set the protected environment variable `GAME_LAUNCH_DATE` to the UTC date that should serve the first Daily puzzle, using `YYYY-MM-DD`; deployments default to `2026-08-05` when it is absent. Set `ACS_EMAIL_DOMAIN_READY` to `true` only after Azure reports the custom email domain fully verified. The Azure identity uses OIDC and is granted Contributor only on `emoji-daily-prod-rg`. Subscription-scope bootstrap and budget changes are run manually by an authorized subscription operator.
 
-The production deployment workflow runs only after pushes to the repository’s `deploy` branch or by manual dispatch; pushes to `main` do not deploy. It validates the web app and API with pinned Node 22.13.0 before requesting access to the protected `production` environment. It then uses Azure OIDC to provision the existing production resource group idempotently, package the Static Web Apps configuration with the validated frontend artifact, seed the catalog, publish the static site and `/api`, and smoke-test `https://emojizzle.com`. Configure the `production` environment approval rules before enabling automatic deploys. Pull requests never access production storage.
+The production deployment workflow runs only after pushes to the repository’s
+`deploy` branch or by manual dispatch; pushes to `main` validate without deploying.
+Web and API checks run independently with pinned Node 22.13.0. Their successful
+release gate seals a commit-specific artifact with the static site, compiled API,
+runtime dependencies, and catalog seed tooling. A `deploy` push first looks for
+an already validated artifact for that exact commit on `main` or `deploy`; if one
+exists it reuses it, otherwise it validates and packages once. Manual deployment
+requires an existing successful validation gate for the exact commit; optional
+`validation_run_id` selects a specific run. If the artifact is missing or has
+expired after 30 days, dispatch with `validate_only=true`, then dispatch normally
+on the same revision. Retries reuse successful validation even after a failed
+production deployment. Deployment verifies the commit and SHA-256 file manifest
+before Azure login and performs no dependency installation or build.
+
+The protected `production` environment and Azure OIDC still guard resource
+provisioning, catalog seeding, static site/API publication, and HTTP production
+smoke checks. Azure skips both web and API builds. Validation cancels obsolete
+checks for the same branch; production never interrupts an active deployment.
+Configure production environment approval rules before enabling automatic deploys.
+A rendered browser smoke checks the protected admin catalog using a read-only federated identity; a human Microsoft sign-in still requires interactive verification. Infrastructure
+provisioning and catalog seeding remain idempotent release steps; skipping them
+or selecting components requires a verified record of the last deployed state.
+Pull requests never access production storage.
 
 ## Puzzle operations
 
-Visit `/admin/`, enter the configured password, and use the catalog filters. The default list starts with today’s Daily puzzle and hides earlier issued Daily puzzles; choose **Include previous** to view that history. Previous Daily puzzles open read-only and cannot be reordered or deleted. Drag other puzzles by the handle to reorder them within a pool; drops change the live order immediately and preserve the puzzle’s published state. On touch screens, swipe an editable card right and accept its confirmation to delete it permanently. Numeric pool positions and a confirmed Delete action are also available in the editor. Every Save is live and therefore requires an emoji sequence, category, canonical accepted answer, three hints, and an explanation. ETags prevent an older tab from overwriting a newer edit or deletion.
+Visit `/admin/`, sign in with an approved Microsoft account, and use the catalog filters. The default list starts with today’s Daily puzzle and hides earlier issued Daily puzzles; choose **Include previous** to view that history. Previous Daily puzzles open read-only and cannot be reordered or deleted. Drag other puzzles by the handle to reorder them within a pool; drops change the live order immediately and preserve the puzzle’s published state. On touch screens, swipe an editable card right and accept its confirmation to delete it permanently. Numeric pool positions and a confirmed Delete action are also available in the editor. Every Save is live and therefore requires an emoji sequence, category, canonical accepted answer, three hints, and an explanation. ETags prevent an older tab from overwriting a newer edit or deletion.
 
 The editor’s AI help uses `OPENAI_API_KEY` server-side and returns reviewable emoji, category, accepted-answer, hint, and explanation suggestions. It never saves or publishes automatically. `OPENAI_MODEL` defaults to `gpt-5.6-luna`.
 
@@ -24,7 +46,7 @@ Private stats are available from the player's **Stats** control. Public Daily st
 
 Rankings activate with deployment. The workflow's production smoke test requests the current Daily puzzle, which atomically stores that UTC date as the rankings epoch and freezes the first nonrepeating assignment. Later deployments reuse the persisted epoch; there is no rankings launch-date setting to manage. Supply new authored Daily records beyond the exposed test fixture as development continues. Do not relabel exposed Practice puzzles as fresh Daily content or reset player data to create eligibility outside the approved one-time fresh-start procedure below.
 
-On the first request after deployment, the server reserves published Practice content and any puzzle with recorded Practice/challenge exposure. Predeployment Daily attempts remain private, unranked development history; the existing Daily catalog enters the authoritative schedule once from the deployment epoch. Each issued Daily date stores a frozen puzzle snapshot and an atomic puzzle reservation in `PuzzleCatalog` / `DailySchedule`. Each player retains the same canonical player + puzzle attempt, so a player who already attempted that puzzle before activation cannot turn the old result into ranking credit. Catalog edits, reordering, and deletion cannot alter an already-issued puzzle snapshot. Requests to author previews require the existing admin session; preview attempts never qualify for rank.
+On the first request after deployment, the server reserves published Practice content and any puzzle with recorded Practice/challenge exposure. Predeployment Daily attempts remain private, unranked development history; the existing Daily catalog enters the authoritative schedule once from the deployment epoch. Each issued Daily date stores a frozen puzzle snapshot and an atomic puzzle reservation in `PuzzleCatalog` / `DailySchedule`. Each player retains the same canonical player + puzzle attempt, so a player who already attempted that puzzle before activation cannot turn the old result into ranking credit. Catalog edits, reordering, and deletion cannot alter an already-issued puzzle snapshot. Requests to author previews require the Microsoft admin identity; preview attempts never qualify for rank.
 
 Fresh Daily inventory never wraps. If exhausted, the API returns `503` with `DAILY_UNAVAILABLE`, records a void date, and logs a Daily inventory warning. Practice remains accessible. Replenish inventory for the next UTC date; the void date stays fixed. Configure an operational alert for that warning in the existing hosting diagnostics before public launch. Do not reseed or erase schedule reservations to refill ranked inventory. Missed past dates without an assignment break streaks; explicitly void dates neither extend nor break them.
 

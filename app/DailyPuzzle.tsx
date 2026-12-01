@@ -24,11 +24,28 @@ import {
 } from "../lib/play-state";
 import { feedbackPlayFields } from "../lib/feedback-payload";
 import { playerHeaders, type BrowserIdentity } from "../lib/player-identity";
+import { adminFetch } from "../lib/admin-auth";
 import { BrandWordmark } from "./components/BrandWordmark";
 import { KnowingMark } from "./components/KnowingMark";
 import { DailyStreak, PlayerStatsPanel, ProgressStrip } from "./PlayerStats";
 
 const SESSION_KEY = "emoji-daily-anonymous-session";
+
+class AdminAuthorizationError extends Error {
+  constructor(code: string) {
+    super(code === "ADMIN_ACCESS_DENIED" ? "This account does not have puzzle administration access." : code === "ADMIN_AUTH_UNAVAILABLE" ? "Puzzle administration is temporarily unavailable." : "Sign in to puzzle administration again to continue the preview.");
+    this.name = "AdminAuthorizationError";
+  }
+}
+
+async function puzzleRequest(context: PublicPuzzle["context"], path: string, init: RequestInit): Promise<Response> {
+  const response = await (context === "author-test" ? adminFetch(path, init) : fetch(path, init));
+  if (context === "author-test" && [401, 403, 503].includes(response.status)) {
+    const failure = await response.clone().json().catch(() => null) as { code?: string } | null;
+    if (["ADMIN_AUTH_REQUIRED", "ADMIN_ACCESS_DENIED", "ADMIN_AUTH_UNAVAILABLE"].includes(failure?.code ?? "")) throw new AdminAuthorizationError(failure!.code!);
+  }
+  return response;
+}
 
 function createId() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -157,6 +174,7 @@ export function DailyPuzzle({
   const [feedbackState, setFeedbackState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [playStorageKey, setPlayStorageKey] = useState<string | null>(null);
   const [trackingState, setTrackingState] = useState<"starting" | "ready" | "error">("starting");
+  const [adminAuthRequired, setAdminAuthRequired] = useState(false);
   const [trackingRetry, setTrackingRetry] = useState(0);
   const [trackingMessage, setTrackingMessage] = useState("");
   const [dailyChanged, setDailyChanged] = useState(false);
@@ -225,7 +243,7 @@ export function DailyPuzzle({
   useEffect(() => {
     if (hydratedPuzzleId !== puzzle.id || !playStorageKey) return;
     const controller = new AbortController();
-    fetch("/api/plays/start", {
+    puzzleRequest(puzzle.context, "/api/plays/start", {
       method: "POST",
       signal: controller.signal,
       headers: { "content-type": "application/json", ...playerHeaders(identity) },
@@ -248,7 +266,7 @@ export function DailyPuzzle({
         feedbackSent: Boolean(data.play.feedbackSubmittedAt) || current.feedbackSent,
       }));
       setTrackingState("ready");
-    }).catch((error) => { if (error?.name !== "AbortError") { setTrackingMessage(error.message); setTrackingState("error"); } });
+    }).catch((error) => { if (error?.name !== "AbortError") { if (error instanceof AdminAuthorizationError) setAdminAuthRequired(true); setTrackingMessage(error.message); setTrackingState("error"); } });
     return () => controller.abort();
   }, [hydratedPuzzleId, identity, invalidateIdentity, play.playId, playStorageKey, puzzle.context, puzzle.id, puzzle.pool, trackingRetry]);
 
@@ -321,7 +339,7 @@ export function DailyPuzzle({
     const operationId = pendingGuess.current?.guess === trimmed ? pendingGuess.current.operationId : `guess-${createId()}`;
     pendingGuess.current = { guess: trimmed, operationId };
     try {
-      const response = await fetch("/api/guess", {
+      const response = await puzzleRequest(puzzle.context, "/api/guess", {
         method: "POST",
         headers: { "content-type": "application/json", ...playerHeaders(identity) },
         body: JSON.stringify({ puzzleId: puzzle.id, pool: puzzle.pool, playId: play.playId, operationId, guess: trimmed }),
@@ -349,8 +367,9 @@ export function DailyPuzzle({
         setMessage("Not quite — try another angle.");
         window.setTimeout(() => inputRef.current?.focus(), 0);
       }
-    } catch {
-      setMessage("Something hiccupped. Your guess wasn’t counted—try again.");
+    } catch (error) {
+      if (error instanceof AdminAuthorizationError) { setAdminAuthRequired(true); setMessage(error.message); }
+      else setMessage("Something hiccupped. Your guess wasn’t counted—try again.");
     } finally {
       setBusy(false);
     }
@@ -361,7 +380,7 @@ export function DailyPuzzle({
     setBusy(true);
     setMessage("");
     try {
-      const response = await fetch("/api/hint", {
+      const response = await puzzleRequest(puzzle.context, "/api/hint", {
         method: "POST",
         headers: { "content-type": "application/json", ...playerHeaders(identity) },
         body: JSON.stringify({ puzzleId: puzzle.id, pool: puzzle.pool, playId: play.playId, operationId: `hint-${play.hints.length}`, hintIndex: play.hints.length }),
@@ -372,8 +391,9 @@ export function DailyPuzzle({
       if (data.hint) {
         setPlay((current) => ({ ...current, hints: [...current.hints, data.hint as string] }));
       }
-    } catch {
-      setMessage("That hint got lost. Give it another tap.");
+    } catch (error) {
+      if (error instanceof AdminAuthorizationError) { setAdminAuthRequired(true); setMessage(error.message); }
+      else setMessage("That hint got lost. Give it another tap.");
     } finally {
       setBusy(false);
     }
@@ -383,7 +403,7 @@ export function DailyPuzzle({
     if (busy || play.outcome !== "playing") return;
     setBusy(true);
     try {
-      const response = await fetch("/api/reveal", {
+      const response = await puzzleRequest(puzzle.context, "/api/reveal", {
         method: "POST",
         headers: { "content-type": "application/json", ...playerHeaders(identity) },
         body: JSON.stringify({ puzzleId: puzzle.id, pool: puzzle.pool, playId: play.playId, operationId: "reveal" }),
@@ -398,8 +418,9 @@ export function DailyPuzzle({
           resolution: data.resolution ?? null,
         }));
       }
-    } catch {
-      setMessage("The answer wouldn’t open. Please try once more.");
+    } catch (error) {
+      if (error instanceof AdminAuthorizationError) { setAdminAuthRequired(true); setMessage(error.message); }
+      else setMessage("The answer wouldn’t open. Please try once more.");
     } finally {
       setBusy(false);
       setConfirmReveal(false);
@@ -534,7 +555,7 @@ export function DailyPuzzle({
     setRating(nextRating);
     setFeedbackState("sending");
     try {
-      const response = await fetch("/api/feedback", {
+      const response = await puzzleRequest(puzzle.context, "/api/feedback", {
         method: "POST",
         headers: { "content-type": "application/json", ...playerHeaders(identity) },
         body: JSON.stringify({
@@ -557,7 +578,8 @@ export function DailyPuzzle({
       if (!response.ok) throw new Error("feedback failed");
       setFeedbackState("sent");
       setPlay((current) => ({ ...current, feedbackSent: true }));
-    } catch {
+    } catch (error) {
+      if (error instanceof AdminAuthorizationError) { setAdminAuthRequired(true); setMessage(error.message); }
       setFeedbackState("error");
     }
   }
@@ -573,6 +595,7 @@ export function DailyPuzzle({
       <KnowingMark size={64} />
       <h1>{trackingState === "error" ? "Your play couldn’t start" : "Saving your place…"}</h1>
       <p>{trackingState === "error" ? trackingMessage || "Check your connection and try again." : "Just a moment."}</p>
+      {adminAuthRequired && <a href="/admin/">Sign in to puzzle administration</a>}
       {trackingState === "error" && (dailyChanged
         ? <button className="primary-button" type="button" onClick={() => switchMode("daily")}>Open today’s Daily</button>
         : <button className="primary-button" type="button" onClick={() => { setTrackingState("starting"); setTrackingRetry((value) => value + 1); }}>Try again</button>)}
@@ -581,6 +604,7 @@ export function DailyPuzzle({
 
   return (
     <main className="game-shell">
+      {adminAuthRequired && <p role="alert">{message || "Sign in to puzzle administration again to continue the preview."} <a href="/admin/">Open admin sign-in</a></p>}
       <header className="topbar">
         <button className="brand brand-button" type="button" onClick={() => switchMode("daily")} aria-label="Emojizzle home">
           <KnowingMark size={42} className="header-brand-mark" />

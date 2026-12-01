@@ -1,7 +1,7 @@
 import { app, type HttpRequest, type HttpResponseInit, type InvocationContext } from "@azure/functions";
 import { createHash, randomInt, randomUUID } from "node:crypto";
-import { adminConfigured, clearSessionCookie, createSessionCookie, isAdmin, passwordAccepted } from "./auth.js";
-import { body, json, requireAdmin, requireOrigin } from "./http.js";
+import { authorizeAdmin } from "./auth.js";
+import { adminDenial, adminErrorCode, body, json, requireAdmin, requireOrigin } from "./http.js";
 import { parseGameLaunchDate } from "./game-config.js";
 import { isAcceptedGuess, validatePuzzle, type PuzzlePool, type PuzzleStatus, type StoredPuzzle } from "./model.js";
 import { createPlayerToken, createVerificationCode, hashPlayerToken, hashVerificationCode, normalizePlayerName, normalizeRecoveryEmail, playerTokenMatches, recoveryEmailKey, verificationClientKey, verificationCodeMatches } from "./player-identity.js";
@@ -58,7 +58,9 @@ function publicPuzzle(puzzle: StoredPuzzle, puzzles: StoredPuzzle[], context: "d
 
 export async function currentPuzzle(request: HttpRequest) {
   const mode = request.query.get("mode") ?? "daily";
-  if (mode !== "practice" && (mode === "next" || request.query.has("puzzle")) && !isAdmin(request)) return json({ error: "Admin preview required" }, 403);
+  if (mode !== "practice" && (mode === "next" || request.query.has("puzzle"))) {
+    const denied = await requireAdmin(request, "preview"); if (denied) return denied;
+  }
   if (mode !== "practice" && mode !== "next" && !request.query.has("puzzle")) {
     const { puzzle, assignment } = await currentDaily();
     if (!puzzle) return json({ error: "Today's Daily puzzle is unavailable. You can still play Practice.", code: "DAILY_UNAVAILABLE" }, 503);
@@ -99,7 +101,10 @@ async function puzzleForPlay(request: HttpRequest, playerId: string, payload: { 
   if (!payload || typeof payload.puzzleId !== "string" || !validPlayIdentifiers(payload.playId)) return null;
   const play = await getPlay(playerId, payload.playId as string);
   if (!play || play.puzzleId !== payload.puzzleId || play.pool !== payload.pool) return null;
-  if (play.context === "author-test" && !isAdmin(request)) throw new RankingsError("Admin preview required", 403);
+  if (play.context === "author-test") {
+    const result = await authorizeAdmin(request, "preview");
+    if (result.status !== "ok") throw new RankingsError("Admin preview required", result.status === "unauthenticated" ? 401 : result.status === "unavailable" ? 503 : 403, adminErrorCode(result.status));
+  }
   if (play.pool === "daily" && play.context !== "daily" && play.context !== "author-test") return null;
   if (play.context === "daily" && play.dailyDate) {
     const assignment = await getDailyAssignment(play.dailyDate);
@@ -281,7 +286,9 @@ export async function playsStart(request: HttpRequest, context: InvocationContex
   const identity = await authenticatedPlayer(request, context); if ("denied" in identity) return identity.denied;
   const payload = await body<{ playId?: string; puzzleId?: string; pool?: PuzzlePool; context?: PlayContext }>(request);
   if (!payload || !validPlayIdentifiers(payload.playId) || typeof payload.puzzleId !== "string") return json({ error: "Invalid play" }, 400);
-  if (payload.context === "author-test" && !isAdmin(request)) return json({ error: "Admin preview required" }, 403);
+  if (payload.context === "author-test") {
+    const denied = await requireAdmin(request, "preview"); if (denied) return denied;
+  }
   if (!(payload.context === "daily" && payload.pool === "daily" || (payload.context === "practice" || payload.context === "challenge") && payload.pool === "practice" || payload.context === "author-test")) return json({ error: "Invalid play context" }, 400);
   const daily = payload.context === "daily" ? await currentDaily() : null;
   const puzzle = daily ? daily.puzzle : await getPuzzle(payload.puzzleId);
@@ -326,32 +333,30 @@ export async function publicRankings(request: HttpRequest) {
   return json(await rankingsPage(request.query.get("cursor") ?? undefined));
 }
 async function voidDaily(request: HttpRequest) {
-  const unauthorized = requireAdmin(request); if (unauthorized) return unauthorized;
-  const denied = requireOrigin(request); if (denied) return denied;
+  const unauthorized = await requireAdmin(request, "daily.void"); if (unauthorized) return unauthorized;
   const payload = await body<{ dailyDate?: string }>(request);
   if (!payload?.dailyDate || !/^\d{4}-\d{2}-\d{2}$/.test(payload.dailyDate)) return json({ error: "Daily date required" }, 400);
   return await voidDailyAssignment(payload.dailyDate) ? json({ void: true }) : json({ error: "Daily assignment not found" }, 404);
 }
 
-async function session(request: HttpRequest) {
-  if (request.method === "GET") return json({ authenticated: isAdmin(request), configured: adminConfigured() });
-  const denied = requireOrigin(request); if (denied) return denied;
-  if (request.method === "DELETE") return json({ signedOut: true }, 200, { "set-cookie": clearSessionCookie() });
-  if (!adminConfigured()) return json({ error: "Administration is not configured" }, 503);
-  const payload = await body<{ password?: string }>(request);
-  if (!payload?.password || !passwordAccepted(payload.password)) return json({ error: "Invalid password" }, 401);
-  return json({ signedIn: true }, 200, { "set-cookie": createSessionCookie() });
+export async function adminIdentity(request: HttpRequest) {
+  const result = await authorizeAdmin(request, "identity");
+  const denied = adminDenial(result); if (denied || result.status !== "ok") return denied!;
+  const { permissions, ...identity } = result.identity;
+  return json({ authenticated: true, project: "emojizzle", identity, permissions });
 }
 
 async function adminPuzzles(request: HttpRequest) {
-  const unauthorized = requireAdmin(request); if (unauthorized) return unauthorized;
+  const auth = await authorizeAdmin(request, request.method === "GET" ? "puzzles.read" : "puzzles.write");
+  const unauthorized = adminDenial(auth); if (unauthorized || auth.status !== "ok") return unauthorized!;
   if (request.method === "GET") {
     const now = new Date();
-    await ensureDailyAssignment(now);
+    // Production smoke has explicitly read-only permissions. Avoid the normal
+    // admin read's lazy schedule initialization for that machine identity.
+    if (!auth.identity.permissions.includes("smoke")) await ensureDailyAssignment(now);
     const [puzzles, assignments] = await Promise.all([listPuzzles(), listDailyAssignments()]);
     return json({ puzzles: puzzles.map((puzzle) => ({ ...puzzle, ...adminScheduleState(assignments, puzzle.id, utcDate(now)) })) });
   }
-  const denied = requireOrigin(request); if (denied) return denied;
   const payload = await body<Partial<StoredPuzzle>>(request);
   if (!payload) return json({ error: "Invalid puzzle" }, 400);
   const status: PuzzleStatus = "published";
@@ -362,14 +367,13 @@ async function adminPuzzles(request: HttpRequest) {
 }
 
 async function adminPuzzle(request: HttpRequest) {
-  const unauthorized = requireAdmin(request); if (unauthorized) return unauthorized;
+  const unauthorized = await requireAdmin(request, request.method === "GET" ? "puzzles.read" : "puzzles.write"); if (unauthorized) return unauthorized;
   const id = request.params.id;
   const existing = id ? await getPuzzle(id) : null;
   if (!existing) return json({ error: "Puzzle not found" }, 404);
   const assignments = await listDailyAssignments();
   const schedule = adminScheduleState(assignments, existing.id);
   if (request.method === "GET") return json({ ...existing, ...schedule });
-  const denied = requireOrigin(request); if (denied) return denied;
   if (schedule.readOnly) return json({ error: "Previous Daily puzzles are read-only" }, 409);
   const etag = request.headers.get("if-match");
   if (!etag) return json({ error: "If-Match is required" }, 428);
@@ -388,13 +392,13 @@ async function adminPuzzle(request: HttpRequest) {
 }
 
 async function adminFeedback(request: HttpRequest) {
-  const unauthorized = requireAdmin(request); if (unauthorized) return unauthorized;
+  const unauthorized = await requireAdmin(request, "feedback.read"); if (unauthorized) return unauthorized;
   const limit = Math.min(500, Math.max(1, Number.parseInt(request.query.get("limit") ?? "250", 10) || 250));
   return json({ feedback: await listFeedback(limit) });
 }
 
 async function adminPlayerSupport(request: HttpRequest) {
-  const unauthorized = requireAdmin(request); if (unauthorized) return unauthorized;
+  const unauthorized = await requireAdmin(request, "player.read"); if (unauthorized) return unauthorized;
   const normalized = normalizePlayerName(request.query.get("name"));
   if (!normalized) return json({ error: "Enter an exact player name." }, 400);
   const player = await getPlayerByNormalizedName(normalized.normalizedDisplayName);
@@ -414,8 +418,7 @@ async function adminPlayerSupport(request: HttpRequest) {
 }
 
 async function adminPuzzleSuggestions(request: HttpRequest) {
-  const unauthorized = requireAdmin(request); if (unauthorized) return unauthorized;
-  const denied = requireOrigin(request); if (denied) return denied;
+  const unauthorized = await requireAdmin(request, "puzzles.suggest"); if (unauthorized) return unauthorized;
   const payload = await body<{ answer?: string }>(request); const answer = payload?.answer?.trim() ?? "";
   if (!answer || answer.length > 120) return json({ error: "Enter an answer up to 120 characters." }, 400);
   try { return json(await suggestPuzzle(answer)); } catch (error) { const status = (error as { statusCode?: number }).statusCode ?? 502; return json({ error: (error as Error).message || "AI help is unavailable." }, status); }
@@ -424,7 +427,7 @@ async function adminPuzzleSuggestions(request: HttpRequest) {
 function handle(handler: (request: HttpRequest, context: InvocationContext) => Promise<HttpResponseInit>) {
   return async (request: HttpRequest, context: InvocationContext) => {
     try { return await handler(request, context); }
-    catch (error) { if (error instanceof RankingsError) return json({ error: error.message }, error.status); if (error instanceof PlayConflictError) return json({ error: error.message }, 409); context.error(error); return json({ error: "The service could not complete the request" }, 500); }
+    catch (error) { if (error instanceof RankingsError) return json({ error: error.message, ...(error.code ? { code: error.code } : {}) }, error.status); if (error instanceof PlayConflictError) return json({ error: error.message }, 409); context.error(error); return json({ error: "The service could not complete the request" }, 500); }
   };
 }
 
@@ -439,7 +442,7 @@ app.http("guess", { methods: ["POST"], authLevel: "anonymous", route: "guess", h
 app.http("hint", { methods: ["POST"], authLevel: "anonymous", route: "hint", handler: handle(hint) });
 app.http("reveal", { methods: ["POST"], authLevel: "anonymous", route: "reveal", handler: handle(reveal) });
 app.http("feedback", { methods: ["POST"], authLevel: "anonymous", route: "feedback", handler: handle(feedback) });
-app.http("adminSession", { methods: ["GET", "POST", "DELETE"], authLevel: "anonymous", route: "manage/session", handler: handle(session) });
+app.http("adminIdentity", { methods: ["GET"], authLevel: "anonymous", route: "admin/identity", handler: handle(adminIdentity) });
 app.http("adminPuzzles", { methods: ["GET", "POST"], authLevel: "anonymous", route: "manage/puzzles", handler: handle(adminPuzzles) });
 app.http("adminPuzzle", { methods: ["GET", "PATCH", "DELETE"], authLevel: "anonymous", route: "manage/puzzles/{id}", handler: handle(adminPuzzle) });
 app.http("adminFeedback", { methods: ["GET"], authLevel: "anonymous", route: "manage/feedback", handler: handle(adminFeedback) });
